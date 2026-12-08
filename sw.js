@@ -1,9 +1,10 @@
 /* Service worker : garde l'appli en mémoire pour qu'elle s'ouvre sans Internet. */
-const CACHE = 'volazato-v1.5.1';
+const CACHE = 'volazato-v1.5.2';
 const FICHIERS = ['./', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest', 'icons/logo.png', 'fonts/lato-300.woff2', 'fonts/lato-400.woff2', 'fonts/lato-700.woff2', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FICHIERS)).then(() => self.skipWaiting()));
+  // Fichier par fichier : un fichier manquant n'empêche plus l'appli de marcher hors ligne.
+  e.waitUntil(caches.open(CACHE).then((c) => Promise.all(FICHIERS.map((f) => c.add(f).catch(() => console.warn('Fichier manquant :', f))))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (e) => {
