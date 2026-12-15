@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#022840">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Volazato">
+  <title>Espace Volazato</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png" type="image/png">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <div class="logo" role="img" aria-label="Logo Volazato"></div>
+      <div>
+        <div class="brand-title">Espace Volazato</div>
+        <div class="brand-sub" id="who">Gestion</div>
+      </div>
+    </div>
+    <div class="top-actions">
+      <button class="sync" id="syncBtn" type="button" aria-label="Synchroniser">
+        <span class="dot" id="netDot"></span>
+        <span id="syncLabel">…</span>
+      </button>
+      <button class="lock" id="lockBtn" type="button" aria-label="Verrouiller" hidden>🔒</button>
+    </div>
+  </header>
+
+  <main id="view"></main>
+
+  <nav class="tabs" id="tabs"></nav>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
