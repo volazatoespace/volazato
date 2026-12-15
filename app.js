@@ -3,7 +3,7 @@
  * dès qu'il y a du réseau. Aucune donnée n'est stockée sur GitHub. */
 'use strict';
 
-const VERSION = '1.5.1';
+const VERSION = '1.8.0';
 const LS = { cfg: 'vz_cfg', file: 'vz_file', hist: 'vz_hist', vus: 'vz_notifies', ref: (r) => 'vz_ref_' + r, journalVu: 'vz_journal_vu' };
 const VERROU_MINUTES = 5;
 const MOIS = ['Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin', 'Juillet', 'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre'];
@@ -81,7 +81,17 @@ const dhFr = (iso) => iso ? new Date(iso).toLocaleString('fr-FR', { day: '2-digi
 const num = (v) => { const n = Number(String(v == null ? '' : v).replace(/\s/g, '').replace(',', '.')); return isNaN(n) ? 0 : n; };
 const estDirection = () => actif === 'direction';
 const profil = () => (cfg && actif ? cfg.profils[actif] : null);
-const nomProfil = (r) => (r === 'direction' ? 'Direction' : 'Réception');
+const nomProfil = (r) => (r === 'direction' ? 'Direction' : r === 'reception' ? 'Réception' : 'Équipe');
+// v1.7 : sections ouvertes à chaque membre (cochées par la Direction dans Paramètres)
+const SECTIONS = [['stock', '📦 Stock'], ['contrats', '📝 Contrats et paiements'], ['reservations', '📅 Réservations'], ['jirama', '💡 JIRAMA'],
+  ['finances', '💰 Finances et tableau de bord'], ['equipe', '👥 Équipe'], ['paie', '💵 Paie et fiches de paie'], ['controle', '🔎 Contrôle des saisies']];
+const SECTIONS_RECEPTION = ['stock', 'contrats', 'reservations', 'jirama'];
+const sectionsActives = () => {
+  if (estDirection()) return SECTIONS.map((x) => x[0]);
+  const p = profil() || {};
+  return (ref.moi && ref.moi.sections) || p.sections || SECTIONS_RECEPTION;
+};
+const peut = (sec) => estDirection() || sectionsActives().includes(sec);
 const ligne = (a, b, droite, attrs) => `<div class="item" ${attrs || ''}><div class="l"><div class="a">${a}</div>${b ? `<div class="b">${b}</div>` : ''}</div>${droite != null ? `<div class="r">${droite}</div>` : ''}</div>`;
 
 async function hacher(pin, sel) {
@@ -114,7 +124,7 @@ const ligneHtmlPlat = (i, nom, qte) => `<div class="plat" data-i="${i}"><input n
 
 function donnees() {
   const d = JSON.parse(JSON.stringify(ref || {}));
-  ['produits', 'stock', 'contrats', 'equipe', 'paie', 'fiches', 'releves', 'journal'].forEach((k) => { d[k] = d[k] || []; });
+  ['produits', 'stock', 'mouvements', 'contrats', 'equipe', 'paie', 'fiches', 'releves', 'journal'].forEach((k) => { d[k] = d[k] || []; });
   d.recharges = d.recharges || { salle: [], petite: [] };
   d.categories = (d.categories && d.categories.length) ? d.categories : CATS_DEFAUT;
   d.notif = Object.assign({}, NOTIF_DEFAUT, d.notif || {}, load('vz_notif_' + actif, {}));
@@ -125,6 +135,10 @@ function donnees() {
       if (!s) { s = { nom: x.nom, qte: 0 }; d.stock.push(s); }
       s.qte += (x.mouvement === 'Sortie' ? -1 : 1) * num(x.quantite);
       s.attente = true;
+      d.mouvements.push({ date: x.date, id: x.idProduit, nom: x.nom, mouvement: x.mouvement, qte: num(x.quantite), qui: x.qui, attente: true });
+    } else if (op.type === 'produit') {
+      if (!d.produits.some((p) => p.nom.toLowerCase() === String(x.nom).toLowerCase())) d.produits.push({ id: x.id || '(nouveau)', nom: x.nom, seuil: num(x.seuil), attente: true });
+      if (!d.stock.some((p) => p.nom === x.nom)) d.stock.push({ nom: x.nom, qte: 0, attente: true });
     } else if (op.type === 'contrat') {
       const i = d.contrats.findIndex((c) => c.numero === x.numero);
       const c = Object.assign(i >= 0 ? d.contrats[i] : { paye: 0 }, x, { attente: true });
@@ -150,6 +164,12 @@ function donnees() {
       if (p) Object.assign(p, { paye: x.paye, ficheRemise: x.ficheRemise, net: netFiche(x), attente: true });
       const i = d.fiches.findIndex((f) => f.mois === x.mois && String(f.annee) === String(x.annee) && f.nom === x.nom);
       if (i >= 0) d.fiches[i] = Object.assign({}, x); else d.fiches.push(Object.assign({}, x));
+    } else if (op.type === 'membre') {
+      d.membres = d.membres || [];
+      const m = d.membres.find((k) => k.id === x.id);
+      if (x.action === 'ajout' && !m) d.membres.push({ id: x.id, nom: x.nom, code: x.code, sections: x.sections, actif: true, pinDefini: !!x.pin, attente: true });
+      else if (m && x.action === 'retrait' && x.id !== 'reception') d.membres = d.membres.filter((k) => k.id !== x.id);
+      else if (m) Object.assign(m, { nom: x.nom || m.nom, sections: x.sections || m.sections, attente: true });
     } else if (op.type === 'reglages') {
       Object.assign(d.notif, x);
     }
@@ -157,8 +177,10 @@ function donnees() {
   const sansApos = (x) => String(x || '').replace(/^'/, '');
   d.contrats.forEach((c) => { c.telephone = sansApos(c.telephone); });
   d.equipe.forEach((e) => { e.telephone = sansApos(e.telephone); e.cin = sansApos(e.cin); });
-  for (const c of d.contrats) {
-    if (c.attente) c.statut = statutContrat(c);
+  for (const c of d.contrats) { // calculé ici : ne dépend plus des formules du Sheet
+    c.total = totalContrat(c);
+    c.reste = c.total - num(c.paye);
+    c.statut = statutContrat(c);
   }
   return d;
 }
@@ -184,10 +206,10 @@ function alertes(d) {
     });
   }
   d.contrats.filter((c) => c.reste < 0).forEach((c) => out.push({ cle: `caution|${c.numero}|${c.reste}`, type: 'jirama', texte: `Caution à rendre : ${nomClient(c)} (${ar(-c.reste)})` }));
-  if (estDirection() && n.saisies === 'oui') {
+  if (peut('controle') && n.saisies === 'oui') {
     const vu = load(LS.journalVu, '');
-    const nouv = d.journal.filter((j) => j.profil === 'Réception' && j.recu > vu);
-    if (nouv.length) out.push({ cle: `saisies|${nouv[0].id}`, type: 'saisies', texte: `${nouv.length} nouvelle(s) saisie(s) de la réception`, go: 'controle' });
+    const nouv = d.journal.filter((j) => j.profil !== 'Direction' && j.recu > vu);
+    if (nouv.length) out.push({ cle: `saisies|${nouv[0].id}`, type: 'saisies', texte: `${nouv.length} nouvelle(s) saisie(s) de l'équipe`, go: 'controle' });
   }
   return out;
 }
@@ -236,20 +258,50 @@ async function synchroniser(manuel) {
       const p = cfg.profils[r];
       const lot = file.filter((o) => o.role === r && !o.erreur).slice(0, 40);
       if (!lot.length && r !== actif) continue;
-      const j = lot.length
-        ? await api(p, 'sync', { ops: lot.map((o) => ({ id: o.id, type: o.type, data: o.data, libelle: o.libelle, cree: o.cree })) })
-        : await api(p, 'ref');
+      let j;
+      try {
+        j = lot.length
+          ? await api(p, 'sync', { ops: lot.map((o) => ({ id: o.id, type: o.type, data: o.data, libelle: o.libelle, cree: o.cree })) })
+          : await api(p, 'ref');
+      } catch (e) {
+        // Membre retiré par la Direction : son profil quitte l'appareil
+        if (/Code d'accès invalide/.test(e.message) && r !== 'direction') {
+          delete cfg.profils[r]; save(LS.cfg, cfg); localStorage.removeItem(LS.ref(r));
+          file = file.filter((o) => o.role !== r); save(LS.file, file);
+          if (r === actif) { toast('Ton accès a été retiré par la Direction.'); verrouiller(); }
+          continue;
+        }
+        throw e;
+      }
       if (j.resultats) {
         const ok = new Set(j.resultats.filter((x) => x.ok).map((x) => x.id));
         const ko = {};
         j.resultats.filter((x) => !x.ok).forEach((x) => { ko[x.id] = x.error; });
+        // Numéro de contrat changé par le Sheet (déjà pris par un autre appareil) : on corrige les saisies suivantes
+        j.resultats.filter((x) => x.ok && x.numero).forEach((x) => {
+          const op = file.find((o) => o.id === x.id);
+          const ancien = op && op.data && op.data.numero;
+          if (!ancien || ancien === x.numero) return;
+          file.forEach((o) => { if (o.data && o.data.numero === ancien && o.id !== x.id) { o.data.numero = x.numero; o.libelle = String(o.libelle || '').replace(ancien, x.numero); } });
+          if (route.p === ancien) route.p = x.numero;
+          toast(`Contrat ${ancien} enregistré sous le N° ${x.numero}`);
+        });
         const envoyes = file.filter((o) => ok.has(o.id));
         hist = envoyes.map((o) => ({ role: o.role, libelle: o.libelle, quand: new Date().toISOString() })).concat(hist).slice(0, 60);
         file = file.filter((o) => !ok.has(o.id)).map((o) => Object.assign(o, { erreur: ko[o.id] || o.erreur }));
         save(LS.file, file); save(LS.hist, hist);
         if (envoyes.length && r === actif) toast(`${envoyes.length} saisie(s) envoyée(s) au Sheet ✔`);
       }
-      if (j.ref) { save(LS.ref(r), j.ref); if (r === actif) ref = j.ref; }
+      if (j.ref) {
+        save(LS.ref(r), j.ref); if (r === actif) ref = j.ref;
+        const moi = j.ref.moi;
+        if (moi && cfg.profils[r]) {
+          cfg.profils[r].sections = moi.sections;
+          if (moi.pin && moi.pin !== cfg.profils[r].pin) cfg.profils[r].pin = moi.pin; // PIN changé par la Direction
+          if (moi.role === 'membre' && moi.nom) cfg.profils[r].nom = moi.nom;
+          save(LS.cfg, cfg);
+        }
+      }
     }
     derniereErreur = '';
   } catch (e) {
@@ -257,6 +309,8 @@ async function synchroniser(manuel) {
     if (manuel) toast('Envoi impossible : ' + derniereErreur);
   } finally {
     enCours = false;
+    // Des saisies ajoutées pendant l'envoi partent tout de suite après
+    if (!derniereErreur && navigator.onLine && file.some((o) => !o.erreur && cfg.profils[o.role])) setTimeout(() => synchroniser(), 300);
     majBouton();
     if (actif && !document.querySelector('form:focus-within')) afficher();
     notifier();
@@ -346,6 +400,15 @@ function surEnvoi(id, fn) {
   if (f) f.addEventListener('submit', (e) => { e.preventDefault(); fn(lire(f), f); });
 }
 
+// Sélecteur de mois : ‹ [menu déroulant] ›
+function navMois(vue, m, extra) {
+  return `<div class="mois-nav" data-vue="${vue}" data-extra="${esc(JSON.stringify(extra || {}))}">
+    <button type="button" class="mn-btn" data-mnav="-1" aria-label="Mois précédent">‹</button>
+    <select class="mn-sel" aria-label="Mois">${MOIS.map((x, i) => `<option value="${i}" ${i === m ? 'selected' : ''}>${x} ${new Date().getFullYear()}</option>`).join('')}</select>
+    <button type="button" class="mn-btn" data-mnav="1" aria-label="Mois suivant">›</button></div>`;
+}
+const moisRoute = () => (route.p && route.p.mois != null && !isNaN(route.p.mois) ? Number(route.p.mois) : new Date().getMonth());
+
 function aller(v, p) { route = { v, p: p == null ? null : p }; afficher(); window.scrollTo(0, 0); }
 
 /* ---------- Écrans ---------- */
@@ -356,7 +419,7 @@ VUES.config = () => `
   <p class="hint">À faire une seule fois sur cet appareil, avec Internet. Rosia te donne l'adresse et le code d'accès.</p>
   ${formulaire('fConfig', [
     cfg && cfg.url ? '' : { n: 'url', l: 'Adresse de synchronisation (se termine par /exec)', t: 'url', req: true, ph: 'https://script.google.com/macros/s/…/exec' },
-    { n: 'code', l: "Code d'accès", req: true, ph: 'REC-… ou DIR-…' },
+    { n: 'code', l: "Code d'accès", req: true, ph: 'MBR-…, REC-… ou DIR-…' },
     { n: 'nom', l: 'Ton prénom', req: true },
     [{ n: 'pin', l: 'Choisis un code PIN (4 à 6 chiffres)', t: 'pin', req: true }, { n: 'pin2', l: 'Confirme le PIN', t: 'pin', req: true }]
   ], 'Créer mon profil')}
@@ -369,7 +432,7 @@ VUES.verrou = () => {
     return `
       <div class="verrou">
         <h1>Qui utilise l'appli ?</h1>
-        <div class="tiles">${roles.map((r) => `<button class="tile" data-profil="${r}"><div class="ico">${r === 'direction' ? '👩‍💼' : '🛎️'}</div><div class="t">${esc(cfg.profils[r].nom)}</div><div class="s">${nomProfil(r)}</div></button>`).join('')}</div>
+        <div class="tiles">${roles.map((r) => `<button class="tile" data-profil="${r}"><div class="ico">${r === 'direction' ? '👩‍💼' : r === 'reception' ? '🛎️' : '🙂'}</div><div class="t">${esc(cfg.profils[r].nom)}</div><div class="s">${nomProfil(r)}</div></button>`).join('')}</div>
         ${roles.length < 2 ? '<button class="btn ghost" data-go="config">+ Ajouter un profil sur cet appareil</button>' : ''}
       </div>`;
   }
@@ -392,19 +455,20 @@ VUES.accueil = () => {
   const al = alertes(d);
   const impayes = d.contrats.filter((c) => c.reste > 0);
   let tete = `<h1>Bonjour ${esc(profil().nom)} 👋</h1>`, bas = '';
-  if (estDirection() && d.mois) {
-    const m = new Date().getMonth();
+  if (peut('finances') && d.mois) {
+    const m = moisRoute();
     const cm = d.mois[m] || {};
     const an = d.mois.reduce((a, x) => ({ r: a.r + x.revenus, d: a.d + x.depenses }), { r: 0, d: 0 });
     tete = `
       <h1>Tableau de bord</h1>
-      <h2>${MOIS[m]}</h2>
+      ${navMois('accueil', m)}
       <div class="stats">
-        <div class="stat"><div class="k">💚 Revenus</div><div class="v pos">${ar(cm.revenus)}</div></div>
-        <div class="stat"><div class="k">🔴 Dépenses</div><div class="v neg">${ar(cm.depenses)}</div></div>
+        <div class="stat stat-rev"><div class="k">💚 Revenus</div><div class="v pos">${ar(cm.revenus)}</div></div>
+        <div class="stat stat-dep"><div class="k">🔴 Dépenses</div><div class="v neg">${ar(cm.depenses)}</div></div>
         <div class="stat"><div class="k">💰 Solde du mois</div><div class="v ${cm.solde >= 0 ? 'pos' : 'neg'}">${ar(cm.solde)}</div></div>
         <div class="stat"><div class="k">📝 Reste à encaisser</div><div class="v">${ar(impayes.reduce((a, c) => a + c.reste, 0))}</div></div>
-      </div>`;
+      </div>
+      ${grapheSixMois(d, m)}`;
     bas = `
       <h2>Année</h2>
       <div class="card list">
@@ -420,15 +484,22 @@ VUES.accueil = () => {
     ['releveForm', '🔌', 'Relevé JIRAMA', 'kWh restants'],
     ['jiramaForm', '💡', 'Recharge JIRAMA', 'Montant + kWh']
   ];
-  if (estDirection()) actions.unshift(['financeForm', '💰', 'Opération', 'Revenu ou dépense'], ['paie', '💵', 'Paie du mois', 'Fiches de paie'], ['controle', '🔎', 'Contrôle', 'Saisies de la réception']);
+  const sec = { stockForm: 'stock', contratForm: 'contrats', paiementForm: 'contrats', releveForm: 'jirama', jiramaForm: 'jirama' };
+  const visibles = actions.filter((a) => peut(sec[a[0]]));
+  if (peut('controle')) visibles.unshift(['controle', '🔎', 'Contrôle', 'Saisies de l\'équipe']);
+  if (peut('paie')) visibles.unshift(['paie', '💵', 'Paie du mois', 'Fiches de paie']);
+  if (peut('finances')) visibles.unshift(['financeForm', '💰', 'Opération', 'Revenu ou dépense']);
+  const mAcc = moisRoute();
+  const graphes = (peut('contrats') || peut('reservations') ? grapheOccupation(d, mAcc) : '') + (peut('contrats') ? grapheEncaisser(d) : '');
   return `
     ${tete}
     ${al.length ? `<div class="alertes">${al.map((a) => `<div class="alerte ${a.type}" ${a.go ? `data-go="${a.go}"` : ''}>${esc(a.texte)}</div>`).join('')}</div>` : ''}
+    ${graphes ? `<h2>En un coup d'œil</h2>${peut('finances') ? '' : navMois('accueil', mAcc)}${graphes}` : ''}
     <h2>Saisir</h2>
-    <div class="tiles">${actions.map((a) => `<button class="tile" data-go="${a[0]}"><div class="ico">${a[1]}</div><div class="t">${a[2]}</div><div class="s">${a[3]}</div></button>`).join('')}</div>
+    <div class="tiles">${visibles.map((a) => `<button class="tile" data-go="${a[0]}"><div class="ico">${a[1]}</div><div class="t">${a[2]}</div><div class="s">${a[3]}</div></button>`).join('')}</div>
     ${blocAttente()}
     ${bas}
-    ${impayes.length ? `<h2>Contrats avec reste à payer</h2><div class="card list">${impayes.slice(0, 8).map(ligneContrat).join('')}</div>` : ''}
+    ${impayes.length && peut('contrats') ? `<h2>Contrats avec reste à payer</h2><div class="card list">${impayes.slice(0, 8).map(ligneContrat).join('')}</div>` : ''}
     <h2>Appareil</h2>
     <div class="card">
       <p class="hint">Profil : <b>${nomProfil(actif)}</b> · ${esc(profil().nom)}<br>
@@ -437,6 +508,10 @@ VUES.accueil = () => {
       <div class="row2">
         <button class="btn sec" data-act="sync">Synchroniser</button>
         <button class="btn sec" data-go="notifs">🔔 Notifications</button>
+      </div>
+      <div class="row2">
+        <button class="btn sec" data-go="monPin">🔑 Changer mon PIN</button>
+        ${estDirection() ? '<button class="btn sec" data-go="parametres">⚙️ Paramètres</button>' : ''}
       </div>
       <div class="row2">
         <button class="btn ghost" data-act="verrou">🔒 Verrouiller</button>
@@ -460,10 +535,19 @@ function blocAttente() {
 VUES.stock = () => {
   const d = donnees();
   const q = (route.p && route.p.q) || '';
+  const m = moisRoute();
+  const an = new Date().getFullYear();
   const items = d.stock.filter((s) => !q || s.nom.toLowerCase().includes(q.toLowerCase()));
+  const mv = d.mouvements.filter((x) => { const t = new Date(x.date); return t.getMonth() === m && t.getFullYear() === an; })
+    .filter((x) => !q || x.nom.toLowerCase().includes(q.toLowerCase()));
+  const tot = (k) => mv.filter((x) => x.mouvement === k).reduce((a, x) => a + x.qte, 0);
   return `
     <h1>📦 Stock</h1>
-    <button class="btn" data-go="stockForm">+ Entrée / Sortie</button>
+    <div class="row2"><button class="btn" data-go="stockForm">+ Entrée / Sortie</button><button class="btn sec" data-go="produitForm">+ Ajouter un produit</button></div>
+    <h2>Mouvements du mois</h2>
+    ${navMois('stock', m, { q })}
+    <div class="stats"><div class="stat"><div class="k">⬇️ Entrées</div><div class="v pos">${tot('Entrée')}</div></div><div class="stat"><div class="k">⬆️ Sorties</div><div class="v neg">${tot('Sortie')}</div></div></div>
+    <div class="card list">${mv.slice().reverse().slice(0, 60).map((x) => ligne(esc(x.nom), `${dFr(x.date)} · ${esc(x.qui || '')}${x.attente ? ' · ⏳' : ''}`, `<span class="pill ${x.mouvement === 'Sortie' ? 'err' : 'ok'}">${x.mouvement === 'Sortie' ? '−' : '+'}${x.qte}</span>`)).join('') || '<div class="empty">Aucun mouvement ce mois-ci.</div>'}</div>
     <h2>Stock actuel ${d.periodeStock ? '· ' + esc(d.periodeStock.trim()) : ''}</h2>
     <input class="search" id="qStock" type="search" placeholder="Chercher un produit…" value="${esc(q)}">
     <div class="card list cols">${items.map((s) => {
@@ -472,6 +556,16 @@ VUES.stock = () => {
       return ligne(esc(s.nom), `${p.id ? esc(p.id) + ' · ' : ''}seuil ${p.seuil || 0}${s.attente ? ' · ⏳ non envoyé' : ''}`, `<span class="pill ${bas ? 'err' : 'ok'}">${s.qte}</span>`);
     }).join('') || '<div class="empty">Aucun produit. Synchronise une première fois avec Internet.</div>'}</div>`;
 };
+
+VUES.produitForm = () => `
+    <button class="back" data-go="stock">← Stock</button>
+    <h1>Nouveau produit</h1>
+    <p class="hint">Il est ajouté à l'onglet « Produits » du Sheet. L'ID (P0031…) est donné automatiquement.</p>
+    ${formulaire('fProduit', [
+      { n: 'nom', l: 'Nom du produit ou service', req: true, ph: 'Ex. Nappe blanche ronde' },
+      { n: 'seuil', l: "Seuil d'alerte (stock minimum)", t: 'number', v: 0 },
+      [{ n: 'prixAchat', l: "Prix unitaire à l'achat (Ar)", t: 'number' }, { n: 'prixVente', l: 'Prix unitaire de vente (Ar)', t: 'number' }]
+    ], 'Ajouter le produit')}`;
 
 VUES.stockForm = () => {
   const d = donnees();
@@ -569,7 +663,7 @@ VUES.contrat = () => {
   const c = donnees().contrats.find((k) => k.numero === route.p);
   if (!c) return '<button class="back" data-go="clients">← Contrats</button><p class="empty">Contrat introuvable.</p>';
   const infos = [['N° contrat', c.numero], ['Contrat du', dFr(c.dateContrat)], ['Né(e) le / à', c.naissance], ['Adresse', c.adresse], ['N° Tél', c.telephone], ['Facebook', c.facebook],
-    ['Prestations', listePrestations(c).join(', ')], ['Lieu', lieu(c)], ['Événement', c.evenement],
+    ['Prestations', listePrestations(c).join(', ')], ['Lieu', lieu(c)], ['Événement', c.evenement], ['Nombre de personnes', num(c.nbPersonnes) ? String(c.nbPersonnes) : ''], ['Thème / code couleur', c.theme],
     ['Service traiteur', aPresta(c, 'Service traiteur') ? `${c.formule || ''}${(c.plats || []).length ? ' · ' + c.plats.map((x) => x.nom + (x.qte ? ' (' + x.qte + ')' : '')).join(', ') : ''}` : ''], ['Début', `${dFr(c.debut)}${c.heureDebut ? ' à ' + c.heureDebut : ''}`], ['Fin', `${dFr(c.fin)} à 19 h 00`]]
     .concat(LIGNES_CONTRAT.filter((l) => num(c[l[0]])).map((l) => [l[1], ar(c[l[0]])]))
     .concat(num(c.cautionDeduite) ? [['Caution déduite', '− ' + ar(c.cautionDeduite)]] : [])
@@ -604,18 +698,21 @@ VUES.cautionForm = () => {
     ], 'Enregistrer la vérification')}`;
 };
 
-function nouveauNumero() {
-  const d = new Date();
-  return `C${String(d.getFullYear()).slice(2)}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
+// Numéro automatique VZ0001, VZ0002… (le Sheet confirme ou donne le suivant libre à l'envoi)
+function nouveauNumero(d) {
+  const max = Math.max(0, ...(d || donnees()).contrats.map((c) => { const m = String(c.numero).match(/^VZ(\d+)$/); return m ? Number(m[1]) : 0; }));
+  return 'VZ' + String(max + 1).padStart(4, '0');
 }
 
+let brouillonDebut = '';
 VUES.contratForm = () => {
   const d = donnees();
+  const debutPropose = brouillonDebut; brouillonDebut = '';
   const c = route.p ? d.contrats.find((k) => k.numero === route.p) : null;
   const v = (k, def) => (c && c[k] != null && c[k] !== '' ? c[k] : (def == null ? '' : def));
   const champs = [
     '<h2>Client</h2>',
-    [{ n: 'numero', l: 'N° contrat', v: v('numero', nouveauNumero()), req: true, ro: !!c }, { n: 'dateContrat', l: 'Contrat de location du', t: 'date', v: v('dateContrat', aujourdHui()), req: true }],
+    [{ n: 'numero', l: 'N° contrat (automatique)', v: v('numero', nouveauNumero(d)), req: true, ro: true }, { n: 'dateContrat', l: 'Contrat de location du', t: 'date', v: v('dateContrat', aujourdHui()), req: true }],
     [{ n: 'nom', l: 'Nom', v: v('nom'), req: true }, { n: 'prenom', l: 'Prénom', v: v('prenom') }],
     { n: 'naissance', l: 'Date et lieu de naissance', v: v('naissance'), ph: 'Ex. 12/05/1994 à Antsirabe' },
     { n: 'adresse', l: 'Adresse', v: v('adresse') },
@@ -625,21 +722,27 @@ VUES.contratForm = () => {
     '<div id="zoneSalle">',
     { n: 'salle', l: 'Salle réservée', t: 'select', vide: 'Choisir…', o: SALLES, v: v('salle'), aide: 'Obligatoire pour la location de salle et pour le service traiteur.' },
     '</div>',
-    { n: 'evenement', l: 'Événement', v: v('evenement'), liste: ['Mariage', 'Fiançailles', 'Baptême', 'Communion', 'Anniversaire', 'Fête familiale'] },
+    { n: 'evenement', l: 'Événement', v: v('evenement'), liste: ['Mariage', 'Fiançailles', 'Baptême', 'Communion', 'Anniversaire', 'Fête familiale', 'Soutenance'] },
+    [{ n: 'nbPersonnes', l: 'Nombre de personnes', t: 'number', v: v('nbPersonnes') }, { n: 'theme', l: 'Thème / code couleur', v: v('theme'), ph: 'Ex. bordeaux et doré' }],
     '<div id="zoneTraiteur"><h2>🍽️ Service traiteur</h2>',
     { n: 'formule', l: 'Formule', t: 'select', o: FORMULES, v: v('formule') },
     `<label>Plats commandés par le client</label><div id="plats">${((c && c.plats && c.plats.length) ? c.plats : [{}, {}]).map((x, i) => ligneHtmlPlat(i, x.nom, x.qte)).join('')}</div>
      <button type="button" class="btn ghost" id="ajoutPlat">+ Ajouter un plat</button></div>`,
     '<h2>Durée</h2>',
-    [{ n: 'debut', l: 'La location débute le', t: 'date', v: v('debut'), req: true }, { n: 'heureDebut', l: 'à (heure)', t: 'time', v: v('heureDebut') }],
-    { n: 'fin', l: 'Elle prend fin le (à 19 h 00)', t: 'date', v: v('fin'), req: true },
+    [{ n: 'debut', l: 'La location débute le', t: 'date', v: v('debut', debutPropose), req: true }, { n: 'heureDebut', l: 'à (heure)', t: 'time', v: v('heureDebut') }],
+    { n: 'fin', l: 'Elle prend fin le (à 19 h 00)', t: 'date', v: v('fin', debutPropose), req: true },
+    '<div id="dispo" class="dispo"></div>',
     '<h2>Montants (Ar)</h2>',
     ...LIGNES_CONTRAT.filter((l) => l[3].startsWith('pres')).flatMap((l) => [`<div id="zone_${l[0]}">`, { n: l[0], l: l[2], t: 'number', v: v(l[0]) }, '</div>']),
     '<p class="hint" id="salleIncluse">La location de la salle est incluse dans le tarif du service traiteur.</p>',
     '<h2>Options facultatives</h2>',
-    ...LIGNES_CONTRAT.filter((l) => l[3] === 'option').flatMap((l) => ['<div class="option">',
-      { n: 'opt_' + l[0], l: l[2], t: 'switch', v: num(v(l[0])) ? 'oui' : 'non', aide: l[4] },
-      `<div class="opt-montant" id="m_${l[0]}">`, { n: l[0], l: 'Montant (Ar)', t: 'number', v: v(l[0]) }, '</div></div>']),
+    '<div class="card opt-liste">' + LIGNES_CONTRAT.filter((l) => l[3] === 'option').map((l) => {
+      const on = num(v(l[0])) > 0;
+      return `<div class="opt-ligne ${on ? '' : 'off'}" id="m_${l[0]}">
+        <label class="opt-l" for="f_opt_${l[0]}">${esc(l[2])}${l[4] ? `<small>${esc(l[4])}</small>` : ''}</label>
+        <input class="opt-m" name="${l[0]}" id="f_${l[0]}" type="number" inputmode="decimal" step="any" min="0" placeholder="Montant" value="${esc(v(l[0]))}" aria-label="Montant ${esc(l[2])} (Ar)">
+        <label class="switch"><input type="checkbox" id="f_opt_${l[0]}" name="opt_${l[0]}" value="oui" ${on ? 'checked' : ''}><span></span></label></div>`;
+    }).join('') + '</div>',
     '<h2>Autres montants</h2>',
     [{ n: 'locMateriel', l: 'Autre location de matériel', t: 'number', v: v('locMateriel') }, { n: 'caution', l: 'Caution', t: 'number', v: v('caution') }],
     { n: 'boissons', l: 'Commande boissons', t: 'number', v: v('boissons') },
@@ -668,7 +771,9 @@ VUES.contratDoc = () => {
       <h4>DESIGNATION DES LOCAUX</h4>
       <p>Prestations : <b>${esc(listePrestations(c).join(', '))}</b></p>
       <p>Les locaux concernés par la location incluent ${aPresta(c, 'Location salle') || (aPresta(c, 'Service traiteur') && c.salle) ? `la salle de réception <b>${v(c.salle)}</b>` : ''}${aPresta(c, 'Location terrasse') ? `${aPresta(c, 'Location salle') || c.salle ? ' et ' : ''}<b>la terrasse</b>` : ''} ainsi que les dépendances listées ci-contre : cuisine, WC.</p>
-      <p>La salle est louée pour accueillir l'événement suivant : <b>${v(c.evenement)}</b></p>
+      <p>La salle est louée pour accueillir l'événement suivant : <b>${v(c.evenement)}</b>, pour <b>${num(c.nbPersonnes) ? esc(String(c.nbPersonnes)) : '<span class="trou"></span>'}</b> personnes.</p>
+      <h4>NOTES</h4>
+      <p>Thème / code couleur de l'événement : <b>${v(c.theme)}</b></p>
       <h4>EQUIPEMENTS</h4>
       <p>Le matériel mis à disposition doit être rendu propre et en bon état de fonctionnement. Il fera l'objet d'un inventaire lors des états des lieux d'entrée et de sortie de la salle.</p>
       <h4>DUREE</h4>
@@ -784,7 +889,8 @@ VUES.notifs = () => {
     <button class="back" data-go="accueil">← Accueil</button>
     <h1>🔔 Notifications</h1>
     <div class="card"><p class="hint m0">Notifications sur cet appareil : <b>${perm === 'granted' ? 'autorisées ✔' : perm === 'denied' ? 'bloquées (à réactiver dans les réglages du navigateur)' : perm === 'indisponible' ? 'non prises en charge ici' : 'pas encore autorisées'}</b></p>
-    ${perm === 'default' ? '<button class="btn sec" data-act="permNotif">Autoriser les notifications</button>' : ''}</div>
+    ${perm === 'default' ? '<button class="btn sec" data-act="permNotif">Autoriser les notifications</button>' : ''}
+    ${perm === 'granted' ? '<button class="btn ghost" data-act="testNotif">🔔 Envoyer une notification de test</button>' : ''}</div>
     ${formulaire('fNotif', champs, 'Enregistrer')}
     <p class="hint" style="margin-top:10px">Les alertes s'affichent quand l'appli est ouverte ou se synchronise.${estDirection() ? ' L\'e-mail du soir arrive même si personne n\'ouvre l\'appli.' : ''}</p>`;
 };
@@ -917,25 +1023,206 @@ VUES.fiche = () => {
     <button class="btn noprint" data-act="print">Imprimer / Enregistrer en PDF</button>`;
 };
 
+
+/* ---------- Réservations (v1.7) ---------- */
+const ESPACES = ['Saphir', 'Rubis', 'Émeraude', 'Terrasse'];
+function espacesContrat(c) {
+  const p = String(c.prestations || ''), e = [];
+  if ((p.includes('Location salle') || p.includes('Service traiteur') || !p) && c.salle) e.push(c.salle);
+  if (p.includes('Location terrasse')) e.push('Terrasse');
+  return e;
+}
+function joursEntre(a, b) {
+  const out = []; if (!a) return out;
+  let d = new Date(a + 'T12:00:00'); const f = new Date((b && b >= a ? b : a) + 'T12:00:00');
+  for (let i = 0; d <= f && i < 60; i++) { out.push(isoDate(d)); d = new Date(d.getTime() + 86400000); }
+  return out;
+}
+const confirme = (c) => num(c.total) > 0 && num(c.paye) >= num(c.total) / 2;
+// jour -> { espace: contrat }
+function occupation(d, sauf) {
+  const occ = {};
+  d.contrats.filter((c) => c.numero !== sauf).forEach((c) => espacesContrat(c).forEach((e) => joursEntre(c.debut, c.fin).forEach((j) => {
+    (occ[j] = occ[j] || {})[e] = c;
+  })));
+  return occ;
+}
+function conflits(d, c) {
+  const occ = occupation(d, c.numero), out = [];
+  const esp = espacesContrat(c);
+  for (const j of joursEntre(c.debut, c.fin)) {
+    const o = occ[j] || {};
+    if (ESPACES.every((e) => o[e])) { out.push(`COMPLET le ${dFr(j)} : toutes les salles et la terrasse sont réservées.`); continue; }
+    esp.filter((e) => o[e]).forEach((e) => out.push(`${e} déjà réservé(e) le ${dFr(j)} (contrat ${o[e].numero}, ${nomClient(o[e])}).`));
+  }
+  return out;
+}
+
+VUES.reservations = () => {
+  const d = donnees();
+  const m = moisRoute(), an = new Date().getFullYear();
+  const occ = occupation(d);
+  const nb = new Date(an, m + 1, 0).getDate();
+  const decal = (new Date(an, m, 1).getDay() + 6) % 7;
+  const jourSel = (route.p && route.p.jour) || '';
+  let cases = '';
+  for (let i = 0; i < decal; i++) cases += '<div class="cal-vide"></div>';
+  for (let j = 1; j <= nb; j++) {
+    const iso = `${an}-${pad(m + 1)}-${pad(j)}`;
+    const o = occ[iso] || {};
+    const complet = ESPACES.every((e) => o[e]);
+    cases += `<button type="button" class="cal-j ${complet ? 'complet' : ''} ${iso === jourSel ? 'sel' : ''} ${iso === aujourdHui() ? 'auj' : ''}" data-jour="${iso}" aria-label="${dFr(iso)} : ${Object.keys(o).length} espace(s) réservé(s)">
+      <span class="n">${j}</span>${complet ? '<span class="cplt">Complet</span>' : `<span class="pts">${ESPACES.map((e) => `<i class="${o[e] ? (confirme(o[e]) ? 'c' : 'o') : ''}" title="${e}"></i>`).join('')}</span>`}</button>`;
+  }
+  const detail = jourSel ? (() => {
+    const o = occ[jourSel] || {};
+    return `<h2>${dFr(jourSel)}${ESPACES.every((e) => o[e]) ? ' · <span class="pill err">Complet</span>' : ''}</h2><div class="card list">${ESPACES.map((e) => ligne(e,
+      o[e] ? `${esc(nomClient(o[e]))} · ${esc(o[e].evenement || '')} · ${esc(o[e].numero)}` : 'Libre',
+      o[e] ? `<span class="pill ${confirme(o[e]) ? 'ok' : 'warn'}">${confirme(o[e]) ? '✅ Confirmé' : '⏳ Option'}</span>` : '<span class="pill">libre</span>',
+      o[e] ? `data-contrat="${esc(o[e].numero)}"` : '')).join('')}</div>
+      ${ESPACES.some((e) => !o[e]) && peut('contrats') ? `<button class="btn" data-go="contratForm" data-p="" data-debut="${jourSel}">+ Contrat ce jour-là</button>` : ''}`;
+  })() : '<p class="hint">Touche un jour pour voir qui a réservé quoi.</p>';
+  const libres = (e) => { let n = 0; for (let j = 1; j <= nb; j++) if (!(occ[`${an}-${pad(m + 1)}-${pad(j)}`] || {})[e]) n++; return n; };
+  return `
+    <h1>📅 Réservations</h1>
+    ${navMois('reservations', m)}
+    <div class="cal-leg">${ESPACES.map((e, i) => `<span><b>${i + 1}</b> ${e}</span>`).join('')}<span><i class="c"></i> Confirmé (avance 50 % payée)</span><span><i class="o"></i> Option</span></div>
+    <div class="cal"><div class="cal-t">L</div><div class="cal-t">M</div><div class="cal-t">M</div><div class="cal-t">J</div><div class="cal-t">V</div><div class="cal-t">S</div><div class="cal-t">D</div>${cases}</div>
+    ${detail}
+    <h2>Jours libres en ${MOIS[m].toLowerCase()}</h2>
+    <div class="card list">${ESPACES.map((e) => ligne(e, '', `<b>${libres(e)}</b> / ${nb}`)).join('')}</div>
+    <p class="hint">Les 4 agendas Google « Volazato · Saphir / Rubis / Émeraude / Terrasse » sont mis à jour à chaque contrat et paiement.</p>`;
+};
+
+/* ---------- Graphiques de l'Accueil (v1.7) ---------- */
+const C_REV = '#3E6FB0', C_DEP = '#E0893A';
+const court = (n) => { n = Math.round(n); return Math.abs(n) >= 1e6 ? (n / 1e6).toFixed(1).replace('.0', '').replace('.', ',') + ' M' : Math.abs(n) >= 1e3 ? Math.round(n / 1e3) + ' k' : String(n); };
+function grapheSixMois(d, m) {
+  const mois = []; for (let i = Math.max(0, m - 5); i <= m; i++) mois.push(Object.assign({ i }, d.mois[i] || { revenus: 0, depenses: 0 }));
+  const max = Math.max(1, ...mois.map((x) => Math.max(x.revenus, x.depenses)));
+  const W = 320, H = 150, b = 120, g = W / mois.length, bw = Math.min(18, g / 2 - 6);
+  const h = (v) => Math.max(v > 0 ? 2 : 0, (v / max) * 100);
+  const barre = (x, v, col, lib) => v > 0 ? `<path d="M${x},${b} v${-(h(v) - 4)} q0,-4 4,-4 h${bw - 8} q4,0 4,4 v${h(v) - 4} z" fill="${col}"><title>${lib} : ${ar(v)}</title></path>` : '';
+  const grille = [0.5, 1].map((t) => `<line x1="0" x2="${W}" y1="${b - t * 100}" y2="${b - t * 100}" class="grid"/><text x="0" y="${b - t * 100 - 3}" class="ax">${court(max * t)}</text>`).join('');
+  const bars = mois.map((x, k) => {
+    const cx = k * g + g / 2;
+    return `<g class="gm" data-info="${MOIS[x.i]} : revenus ${ar(x.revenus)} · dépenses ${ar(x.depenses)}">
+      <rect x="${k * g}" y="0" width="${g}" height="${H}" fill="transparent"/>
+      ${barre(cx - bw - 1, x.revenus, C_REV, 'Revenus ' + MOIS[x.i])}${barre(cx + 1, x.depenses, C_DEP, 'Dépenses ' + MOIS[x.i])}
+      <text x="${cx}" y="${b + 16}" class="ax" text-anchor="middle" ${x.i === m ? 'font-weight="700"' : ''}>${MOIS[x.i].slice(0, 3)}</text></g>`;
+  }).join('');
+  return `<div class="card graphe"><div class="g-titre">Revenus et dépenses · ${mois.length} mois</div>
+    <div class="g-leg"><span><i style="background:${C_REV}"></i>Revenus</span><span><i style="background:${C_DEP}"></i>Dépenses</span></div>
+    <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Revenus et dépenses par mois">${grille}<line x1="0" x2="${W}" y1="${b}" y2="${b}" class="base"/>${bars}</svg>
+    <div class="g-info" aria-live="polite">Touche un mois pour voir les montants.</div>
+    <details><summary>Voir le tableau</summary><table class="g-table"><tr><th>Mois</th><th>Revenus</th><th>Dépenses</th></tr>${mois.map((x) => `<tr><td>${MOIS[x.i]}</td><td>${ar(x.revenus)}</td><td>${ar(x.depenses)}</td></tr>`).join('')}</table></details></div>`;
+}
+function grapheOccupation(d, m) {
+  const an = new Date().getFullYear(), nb = new Date(an, m + 1, 0).getDate();
+  const occ = occupation(d);
+  const jours = []; for (let j = 1; j <= nb; j++) jours.push(`${an}-${pad(m + 1)}-${pad(j)}`);
+  const duMois = d.contrats.filter((c) => joursEntre(c.debut, c.fin).some((j) => j.startsWith(`${an}-${pad(m + 1)}`)));
+  const complets = jours.filter((j) => ESPACES.every((e) => (occ[j] || {})[e])).length;
+  const lignes = ESPACES.map((e) => {
+    const n = jours.filter((j) => (occ[j] || {})[e]).length, pc = Math.round((n / nb) * 100);
+    return `<div class="occ"><span class="occ-l">${e}</span><span class="occ-t"><span style="width:${pc}%"></span></span><span class="occ-v">${pc} % · ${n} j</span></div>`;
+  }).join('');
+  return `<div class="card graphe"><div class="g-titre">Occupation des salles · ${MOIS[m]}</div>
+    <div class="g-chiffres"><div><b>${duMois.length}</b><span>contrat(s)</span></div><div><b>${duMois.filter(confirme).length}</b><span>confirmé(s)</span></div><div><b>${complets}</b><span>jour(s) complet(s)</span></div></div>
+    ${lignes}</div>`;
+}
+function grapheEncaisser(d) {
+  const ouverts = d.contrats.filter((c) => c.reste > 0);
+  const reste = ouverts.reduce((a, c) => a + c.reste, 0), paye = ouverts.reduce((a, c) => a + Math.max(0, num(c.paye)), 0);
+  const tot = Math.max(1, reste + paye), pc = Math.round((paye / tot) * 100);
+  return `<div class="card graphe"><div class="g-titre">Reste à encaisser des clients</div>
+    <div class="g-hero">${ar(reste)}</div>
+    <div class="g-split" role="img" aria-label="${pc} % déjà encaissé"><span style="width:${pc}%;background:${C_REV}"></span><span style="width:${100 - pc}%"></span></div>
+    <div class="g-leg"><span><i style="background:${C_REV}"></i>Déjà encaissé ${ar(paye)}</span><span><i class="vide"></i>Reste ${ar(reste)}</span></div>
+    ${ouverts.length ? `<div class="list">${ouverts.sort((a, b) => b.reste - a.reste).slice(0, 5).map((c) => ligne(esc(nomClient(c)), `${dFr(c.debut)} · ${esc(c.numero)}`, `<b>${ar(c.reste)}</b>`, `data-contrat="${esc(c.numero)}"`)).join('')}</div>` : '<p class="hint m0">Tous les contrats sont soldés 👏</p>'}</div>`;
+}
+
+/* ---------- Paramètres : membres de l'équipe et PIN (v1.7) ---------- */
+function codeMembre() {
+  const a = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; let c = '';
+  const r = crypto.getRandomValues ? crypto.getRandomValues(new Uint8Array(10)) : Array.from({ length: 10 }, () => Math.floor(Math.random() * 256));
+  r.forEach((x) => { c += a[x % a.length]; });
+  return 'MBR-' + c;
+}
+const libSections = (l) => (l || []).map((k) => (SECTIONS.find((x) => x[0] === k) || [k, k])[1]).join(', ') || 'aucune section';
+VUES.parametres = () => {
+  const d = donnees();
+  const mb = d.membres || [];
+  return `
+    <button class="back" data-go="accueil">← Accueil</button>
+    <h1>⚙️ Paramètres</h1>
+    <h2>Membres de l'équipe</h2>
+    <p class="hint">Chaque membre a son propre code d'accès et son PIN, sur son téléphone. Tu choisis les sections qu'il voit.</p>
+    <button class="btn" data-go="membreForm">+ Ajouter un membre</button>
+    <div class="card list">${mb.map((m) => ligne(`${m.id === 'reception' ? '🛎️' : '🙂'} ${esc(m.nom)}`, esc(libSections(m.sections)) + (m.attente ? ' · ⏳' : ''), '<span class="pill">Modifier</span>', `data-go="membreForm" data-p="${esc(m.id)}"`)).join('') || '<div class="empty">Synchronise une fois avec Internet pour voir la liste.</div>'}</div>
+    <h2>Mon PIN (Direction)</h2>
+    <button class="btn sec" data-go="monPin">🔑 Changer mon PIN</button>`;
+};
+VUES.membreForm = () => {
+  const d = donnees();
+  const m = route.p ? (d.membres || []).find((k) => k.id === route.p) : null;
+  const sel = m ? m.sections || [] : SECTIONS_RECEPTION;
+  const cases = `<div class="f"><label>Sections visibles</label><div class="card checks">${SECTIONS.map(([k, l]) =>
+    `<label class="check"><input type="checkbox" name="sec_${k}" ${sel.includes(k) ? 'checked' : ''}><span>${l}</span></label>`).join('')}</div></div>`;
+  return `
+    <button class="back" data-go="parametres">← Paramètres</button>
+    <h1>${m ? esc(m.nom) : 'Nouveau membre'}</h1>
+    ${formulaire('fMembre', [
+      m && m.id === 'reception' ? '<p class="hint">Code commun de la réception (REC-…), utilisé par les appareils déjà installés.</p>' : { n: 'nom', l: 'Nom du membre', v: m ? m.nom : '', req: true },
+      cases,
+      { n: 'pin', l: m ? 'Nouveau PIN (laisser vide pour ne pas changer)' : 'PIN de départ (4 à 6 chiffres)', t: 'pin', req: !m },
+      m ? `<div class="card"><p class="hint m0">Code d'accès : <b class="code">${esc(m.code || '…')}</b></p></div>` : ''
+    ], m ? 'Enregistrer' : 'Créer le membre')}
+    ${m ? `<button class="btn ghost danger" data-act="retirerMembre" data-p="${esc(m.id)}">${m.id === 'reception' ? 'Changer le code commun (déconnecte tous les appareils Réception)' : 'Retirer ce membre'}</button>` : ''}`;
+};
+VUES.membreCode = () => {
+  const x = route.p || {};
+  return `
+    <h1>✅ ${esc(x.nom)} est ajouté(e)</h1>
+    <div class="card"><p class="hint">À donner à ${esc(x.nom)} pour installer l'appli sur son téléphone :</p>
+      <p>Adresse : <b class="code">${esc(cfg.url)}</b></p>
+      <p>Code d'accès : <b class="code">${esc(x.code)}</b></p>
+      <p class="hint m0">+ le PIN que tu viens de choisir. Il pourra le changer ensuite.</p></div>
+    <button class="btn" data-act="partagerCode">Partager (WhatsApp, SMS…)</button>
+    <button class="btn ghost" data-go="parametres">Terminé</button>`;
+};
+VUES.monPin = () => `
+    <button class="back" data-go="accueil">← Accueil</button>
+    <h1>🔑 Changer mon PIN</h1>
+    ${formulaire('fMonPin', [{ n: 'ancien', l: 'PIN actuel', t: 'pin', req: true }, [{ n: 'pin', l: 'Nouveau PIN', t: 'pin', req: true }, { n: 'pin2', l: 'Confirmer', t: 'pin', req: true }]], 'Changer le PIN')}`;
+
 /* ---------- Navigation ---------- */
 function onglets() {
   if (!actif) return [];
-  const base = [['accueil', '🏠', 'Accueil']];
-  if (estDirection()) return base.concat([['finances', '💰', 'Finances'], ['stock', '📦', 'Stock'], ['clients', '📝', 'Clients'], ['jirama', '💡', 'JIRAMA'], ['equipe', '👥', 'Équipe'], ['controle', '🔎', 'Contrôle']]);
-  return base.concat([['stock', '📦', 'Stock'], ['clients', '📝', 'Clients'], ['jirama', '💡', 'JIRAMA']]);
+  const tous = [['accueil', '🏠', 'Accueil', ''], ['finances', '💰', 'Finances', 'finances'], ['clients', '📝', 'Clients', 'contrats'], ['reservations', '📅', 'Agenda', 'reservations'],
+    ['stock', '📦', 'Stock', 'stock'], ['jirama', '💡', 'JIRAMA', 'jirama'], ['equipe', '👥', 'Équipe', 'equipe|paie'], ['controle', '🔎', 'Contrôle', 'controle']];
+  return tous.filter((o) => !o[3] || o[3].split('|').some(peut));
 }
+// Section exigée par chaque écran ('direction' = Direction seulement)
+const VUE_SECTION = { finances: 'finances', financeForm: 'finances', equipe: 'equipe|paie', employeForm: 'equipe', paie: 'paie', paieForm: 'paie', fiche: 'paie',
+  controle: 'controle', stock: 'stock', stockForm: 'stock', produitForm: 'stock', clients: 'contrats', contrat: 'contrats', contratForm: 'contrats', contratDoc: 'contrats',
+  paiementForm: 'contrats', cautionForm: 'contrats', jirama: 'jirama', releveForm: 'jirama', jiramaForm: 'jirama', reservations: 'reservations',
+  parametres: 'direction', membreForm: 'direction', membreCode: 'direction' };
+const autorise = (v) => { const s = VUE_SECTION[v]; return !s || (s === 'direction' ? estDirection() : s.split('|').some(peut)); };
 
-const PARENT = { cautionForm: 'clients', stockForm: 'stock', contratForm: 'clients', paiementForm: 'clients', contrat: 'clients', contratDoc: 'clients', financeForm: 'finances',
-  employeForm: 'equipe', paie: 'equipe', paieForm: 'equipe', fiche: 'equipe', releveForm: 'jirama', jiramaForm: 'jirama', notifs: 'accueil' };
+const PARENT = { cautionForm: 'clients', stockForm: 'stock', produitForm: 'stock', contratForm: 'clients', paiementForm: 'clients', contrat: 'clients', contratDoc: 'clients', financeForm: 'finances',
+  employeForm: 'equipe', paie: 'equipe', paieForm: 'equipe', fiche: 'equipe', releveForm: 'jirama', jiramaForm: 'jirama', notifs: 'accueil',
+  parametres: 'accueil', membreForm: 'accueil', membreCode: 'accueil', monPin: 'accueil' };
 const DIRECTION_SEULE = ['finances', 'financeForm', 'equipe', 'employeForm', 'paie', 'paieForm', 'fiche', 'controle'];
 const SANS_PROFIL = ['config', 'verrou'];
 
 function afficher() {
   if (!cfg || !Object.keys(cfg.profils || {}).length) { if (route.v !== 'config') route = { v: 'config', p: null }; }
   else if (!actif && !SANS_PROFIL.includes(route.v)) route = { v: 'verrou', p: null };
-  if (actif && DIRECTION_SEULE.includes(route.v) && !estDirection()) route = { v: 'accueil', p: null };
+  if (actif && !autorise(route.v)) route = { v: 'accueil', p: null };
   document.body.classList.toggle('verrouille', !actif);
   $('#who').textContent = actif ? nomProfil(actif) + ' · ' + profil().nom : 'Gestion';
+  document.body.classList.toggle('peu-onglets', onglets().length <= 5);
   $('#lockBtn').hidden = !actif;
   const act = PARENT[route.v] || route.v;
   $('#tabs').innerHTML = onglets().map((o) => `<button class="${o[0] === act ? 'on' : ''}" data-go="${o[0]}"><span class="i">${o[1]}</span>${o[2]}</button>`).join('');
@@ -965,6 +1252,13 @@ function brancher() {
   act('print', () => window.print());
   act('verrou', verrouiller);
   act('permNotif', async () => { await Notification.requestPermission(); afficher(); notifier(); });
+  act('testNotif', async () => {
+    try {
+      const reg = await Promise.race([navigator.serviceWorker.ready, new Promise((_, ko) => setTimeout(() => ko(new Error('service worker absent')), 4000))]);
+      await reg.showNotification('Espace Volazato', { body: 'Test réussi ✔ Les alertes arriveront ici.', icon: 'icons/icon-192.png', tag: 'volazato-test' });
+      toast('Notification envoyée. Si rien n\'apparaît, vérifie les réglages Android de l\'appli.');
+    } catch (e) { toast('Échec : ' + e.message); }
+  });
   act('deco', () => {
     const n = file.filter((o) => o.role === actif).length;
     if (n && !confirm(`${n} saisie(s) pas encore envoyée(s) seront perdues. Continuer ?`)) return;
@@ -981,7 +1275,7 @@ function brancher() {
     const el = document.getElementById(id);
     if (!el) return;
     el.addEventListener('input', () => {
-      route.p = { q: el.value };
+      route.p = Object.assign({}, route.p && typeof route.p === 'object' ? route.p : {}, { q: el.value });
       const pos = el.selectionStart;
       afficher();
       const n = document.getElementById(id); n.focus(); n.setSelectionRange(pos, pos);
@@ -989,6 +1283,12 @@ function brancher() {
   };
   recherche('qStock'); recherche('qClients');
 
+  document.querySelectorAll('.mois-nav').forEach((nav) => {
+    const sel = nav.querySelector('select');
+    const go = (m) => aller(nav.dataset.vue, Object.assign(JSON.parse(nav.dataset.extra || '{}'), { mois: (m + 12) % 12 }));
+    sel.addEventListener('change', () => go(Number(sel.value)));
+    nav.querySelectorAll('[data-mnav]').forEach((b) => b.addEventListener('click', () => go(Number(sel.value) + Number(b.dataset.mnav))));
+  });
   const mp = document.getElementById('moisPaie');
   if (mp) mp.addEventListener('change', () => aller('paie', { mois: mp.value }));
 
@@ -1003,7 +1303,11 @@ function brancher() {
       cfg = tmp;
       const j = await api({ code: o.code, nom: o.nom }, 'ping');
       if (tmp.profils[j.role] && !confirm(`Un profil ${nomProfil(j.role)} existe déjà sur cet appareil. Le remplacer ?`)) throw new Error('annulé');
-      tmp.profils[j.role] = { nom: o.nom, code: o.code, pin: await hacher(o.pin, o.code) };
+      const h = await hacher(o.pin, o.code);
+      const moi = j.moi || {};
+      if (moi.role === 'membre' && moi.pin && moi.pin !== h) throw new Error('PIN différent de celui donné par la Direction');
+      tmp.profils[j.role] = { nom: moi.role === 'membre' ? moi.nom : o.nom, code: o.code, pin: h, sections: moi.sections };
+      if (!moi.pin) file.push({ id: uid(), role: j.role, type: 'pin', data: { pin: h }, libelle: 'Code PIN enregistré', cree: new Date().toISOString(), erreur: '' });
       save(LS.cfg, cfg);
       toast(`Profil ${nomProfil(j.role)} créé ✔`);
       ouvrir(j.role);
@@ -1024,6 +1328,55 @@ function brancher() {
     else { save('vz_essais', { n: essais.n + 1, t: Date.now() }); $('#pinSaisie').value = ''; toast('PIN incorrect'); }
   });
 
+  surEnvoi('fMembre', async (o) => {
+    const m = route.p ? (donnees().membres || []).find((k) => k.id === route.p) : null;
+    const sections = SECTIONS.map((x) => x[0]).filter((k) => o['sec_' + k] === 'oui');
+    if (o.pin && !/^\d{4,6}$/.test(o.pin)) return toast('Le PIN doit faire 4 à 6 chiffres.');
+    if (!m) {
+      const id = uid().slice(0, 8), code = codeMembre();
+      ajouter('membre', { action: 'ajout', id, nom: o.nom, code, sections, pin: await hacher(o.pin, code) }, `Nouveau membre · ${o.nom}`);
+      return aller('membreCode', { nom: o.nom, code });
+    }
+    ajouter('membre', { action: 'maj', id: m.id, nom: o.nom || m.nom, sections }, `Membre · ${m.nom} · sections`);
+    if (o.pin) {
+      if (!m.code) return toast('Synchronise d\'abord, puis recommence pour le PIN.');
+      ajouter('pin', { cible: m.id, pin: await hacher(o.pin, m.code) }, `Nouveau PIN · ${m.nom}`);
+    }
+    aller('parametres');
+  });
+  act('retirerMembre', () => {
+    const m = (donnees().membres || []).find((k) => k.id === route.p);
+    if (!m || !confirm(m.id === 'reception' ? 'Changer le code commun ? Tous les appareils Réception devront être réinstallés avec le nouveau code.' : `Retirer ${m.nom} ? Son accès sera coupé sur son téléphone.`)) return;
+    ajouter('membre', { action: 'retrait', id: m.id }, `Retrait · ${m.nom}`);
+    aller('parametres');
+  });
+  act('partagerCode', () => {
+    const x = route.p || {};
+    const t = `Appli Espace Volazato\nAdresse : ${cfg.url}\nCode d'accès : ${x.code}\nTon PIN : celui que Rosia t'a donné.`;
+    if (navigator.share) navigator.share({ text: t }).catch(() => {}); else { navigator.clipboard && navigator.clipboard.writeText(t); toast('Copié ✔'); }
+  });
+  surEnvoi('fMonPin', async (o) => {
+    const p = profil();
+    if (await hacher(o.ancien, p.code) !== p.pin) return toast('PIN actuel incorrect');
+    if (!/^\d{4,6}$/.test(o.pin)) return toast('Le PIN doit faire 4 à 6 chiffres.');
+    if (o.pin !== o.pin2) return toast('Les deux PIN ne sont pas identiques.');
+    p.pin = await hacher(o.pin, p.code); save(LS.cfg, cfg);
+    ajouter('pin', { pin: p.pin }, 'Nouveau PIN');
+    aller('accueil');
+  });
+  document.querySelectorAll('[data-jour]').forEach((el) => el.addEventListener('click', () => aller('reservations', { mois: moisRoute(), jour: el.dataset.jour })));
+  document.querySelectorAll('.gm').forEach((g) => g.addEventListener('click', () => {
+    const i = g.closest('.graphe').querySelector('.g-info'); if (i) i.textContent = g.dataset.info;
+  }));
+  const deb = document.querySelector('[data-debut]');
+  if (deb) deb.addEventListener('click', () => { brouillonDebut = deb.dataset.debut; }, true);
+
+  surEnvoi('fProduit', (o) => {
+    const nom = String(o.nom || '').trim();
+    if (donnees().produits.some((p) => p.nom.toLowerCase() === nom.toLowerCase())) { toast('Ce produit existe déjà.'); return; }
+    ajouter('produit', { nom, seuil: num(o.seuil), prixAchat: num(o.prixAchat), prixVente: num(o.prixVente) }, `Nouveau produit · ${nom}`);
+    aller('stock');
+  });
   surEnvoi('fStock', (o) => {
     const [idProduit, nom] = o.produit.split('|');
     ajouter('stock', { date: o.date, idProduit, nom, mouvement: o.mouvement, quantite: num(o.quantite), qui: o.qui, note: o.note },
@@ -1061,10 +1414,25 @@ function brancher() {
       LIGNES_CONTRAT.forEach(([k, , , t]) => {
         const z = t === 'option' ? $('#m_' + k) : (t.startsWith('pres') ? $('#zone_' + k) : null);
         if (!z) return;
-        z.hidden = t === 'option' ? o['opt_' + k] !== 'oui' : (o[t] !== 'oui' || (k === 'locSalle' && o.presTraiteur === 'oui'));
+        if (t === 'option') z.classList.toggle('off', o['opt_' + k] !== 'oui');
+        else z.hidden = o[t] !== 'oui' || (k === 'locSalle' && o.presTraiteur === 'oui');
       });
+      dispo();
       $('#salleIncluse').hidden = !(o.presTraiteur === 'oui');
     };
+    // Taper un montant coche l'option
+    fc.querySelectorAll('.opt-m').forEach((m) => m.addEventListener('input', () => {
+      const c = fc.querySelector(`[name="opt_${m.name}"]`); if (c && num(m.value) > 0 && !c.checked) { c.checked = true; zones(); }
+    }));
+    function dispo() {
+      const o = lire(fc);
+      const el = $('#dispo'); if (!el) return;
+      const pres = PRESTATIONS.filter((p) => o[p[0]] === 'oui').map((p) => p[1]).join(', ');
+      const pb = conflits(donnees(), { numero: o.numero, prestations: pres, salle: o.salle, debut: o.debut, fin: o.fin || o.debut });
+      el.className = 'dispo ' + (!o.debut ? '' : pb.length ? 'ko' : 'ok');
+      el.innerHTML = !o.debut ? '' : pb.length ? pb.map(esc).join('<br>') : '✅ Disponible à ces dates';
+      fc.dataset.conflit = pb.length ? pb[0] : '';
+    }
     fc.addEventListener('change', zones); zones();
     const plats = $('#plats');
     plats.addEventListener('click', (e) => { if (e.target.classList.contains('suppr-plat')) e.target.closest('.plat').remove(); });
@@ -1080,9 +1448,14 @@ function brancher() {
     const pres = PRESTATIONS.filter((p) => o[p[0]] === 'oui').map((p) => p[1]);
     if (!pres.length) return toast('Choisis au moins une prestation.');
     if ((pres.includes('Location salle') || pres.includes('Service traiteur')) && !o.salle) return toast('Indique la salle réservée.');
+    const pb = conflits(donnees(), { numero: o.numero, prestations: pres.join(', '), salle: o.salle, debut: o.debut, fin: o.fin || o.debut });
+    if (pb.length) return toast(pb[0]);
     const plats = Object.keys(o).filter((k) => k.startsWith('platNom_') && o[k]).map((k) => ({ nom: o[k], qte: o['platQte_' + k.slice(8)] || '' }));
     const acompte = num(o.acompte);
+    const nouveau = !donnees().contrats.some((c) => c.numero === o.numero);
+    if (nouveau) o.numero = nouveauNumero(); // au cas où un autre contrat vient d'arriver
     const data = nettoyerMontants(o); delete data.acompte; delete data.compte;
+    if (nouveau) data.nouveau = true;
     Object.keys(data).filter((k) => /^(plat(Nom|Qte)_|pres)/.test(k)).forEach((k) => delete data[k]);
     data.prestations = pres.join(', ');
     data.plats = pres.includes('Service traiteur') ? plats : [];
