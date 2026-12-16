@@ -409,3 +409,51 @@ body.peu-onglets .tabs button { min-width: 0; }
 .code { font-family: ui-monospace, Menlo, monospace; word-break: break-all; color: var(--brun); }
 .opt-m::-webkit-outer-spin-button, .opt-m::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
 .opt-m { -moz-appearance: textfield; }
+
+/* =========================================================
+   v1.9 : accueil allégé, onglet Saisir, stock visuel
+   ========================================================= */
+.alerte.caution { background: var(--peche-50); color: var(--peche-txt); }
+.alerte.facture { background: var(--ard-50); color: var(--brun); cursor: pointer; }
+
+/* Boutons de l'appareil en icônes */
+.appareil { display: flex; gap: 8px; margin: -4px 0 4px; overflow-x: auto; scrollbar-width: none; }
+.appareil::-webkit-scrollbar { display: none; }
+.ab { flex: 1 0 58px; display: flex; flex-direction: column; align-items: center; gap: 3px; border: 0; background: none; padding: 2px 0; font: inherit; color: var(--gris-texte); cursor: pointer; }
+.ab-i { width: 42px; height: 42px; border-radius: 50%; background: #fff; box-shadow: var(--ombre); display: grid; place-items: center; font-size: 18px; }
+.ab-t { font-size: 11px; white-space: nowrap; }
+.ab:active .ab-i { background: var(--lav-100); }
+.appareil-info { font-size: 11px; color: #8A96A0; margin: 2px 0 12px; line-height: 1.5; }
+
+/* Stock */
+.stats.stats3 { grid-template-columns: repeat(3, 1fr); }
+.stats3 .stat { padding: 10px 12px; }
+.stats3 .stat .v { font-size: 22px; }
+.chips { display: flex; gap: 8px; margin: 0 0 12px; overflow-x: auto; scrollbar-width: none; }
+.chip { flex: none; border: 0; background: #fff; box-shadow: var(--ombre); border-radius: 999px; padding: 8px 14px; font: inherit; font-size: 13px; color: var(--gris-texte); cursor: pointer; }
+.chip b { margin-left: 4px; color: var(--brun); }
+.chip.on { background: var(--brun); color: #fff; }
+.chip.on b { color: #fff; }
+.pgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+.pcard { text-align: left; font: inherit; color: inherit; background: #fff; border: 0; border-radius: 16px; box-shadow: var(--ombre); padding: 12px; display: flex; flex-direction: column; gap: 8px; cursor: pointer; border-top: 4px solid #CFE6D7; }
+.pcard.st-bas { border-top-color: #F2C79B; }
+.pcard.st-rupture { border-top-color: #E9A3A3; }
+.pc-h { display: flex; justify-content: space-between; align-items: flex-start; gap: 6px; }
+.pc-n { font-weight: 700; color: var(--brun); font-size: 14px; line-height: 1.25; overflow-wrap: anywhere; }
+.pc-h .pill { flex: none; font-size: 10px; padding: 2px 7px; }
+.pcard .pill.warn { background: var(--peche-50); color: var(--peche-txt); }
+.pc-q { display: flex; align-items: baseline; gap: 6px; }
+.pc-q b { font-size: 26px; color: var(--brun); font-variant-numeric: tabular-nums; line-height: 1; }
+.pc-q span { font-size: 12px; color: var(--gris-texte); }
+.pc-bar { position: relative; height: 8px; background: var(--lav-100); border-radius: 999px; }
+.pc-bar span { display: block; height: 100%; border-radius: 999px; background: #3E8E5C; }
+.st-bas .pc-bar span { background: #D9893F; }
+.st-rupture .pc-bar span { background: #C0504D; }
+.pc-bar i { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--brun); border-radius: 2px; opacity: .55; }
+.pc-mv { display: flex; gap: 8px; font-size: 11px; color: var(--gris-texte); font-variant-numeric: tabular-nums; flex-wrap: wrap; }
+.pc-id { margin-left: auto; color: #8A96A0; }
+.mv-det { margin-top: 14px; }
+.mv-det summary { cursor: pointer; font-weight: 700; color: var(--brun); padding: 2px 0; }
+@media (min-width: 900px) { .pgrid { grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); } }
+/* v1.11 : repère du compteur à côté de son nom */
+.cpt-ind { text-transform: none; letter-spacing: 0; font-weight: 400; color: var(--gris-texte); }

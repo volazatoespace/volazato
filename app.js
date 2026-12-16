@@ -3,7 +3,7 @@
  * dès qu'il y a du réseau. Aucune donnée n'est stockée sur GitHub. */
 'use strict';
 
-const VERSION = '1.8.0';
+const VERSION = '1.11.0';
 const LS = { cfg: 'vz_cfg', file: 'vz_file', hist: 'vz_hist', vus: 'vz_notifies', ref: (r) => 'vz_ref_' + r, journalVu: 'vz_journal_vu' };
 const VERROU_MINUTES = 5;
 const MOIS = ['Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin', 'Juillet', 'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre'];
@@ -17,7 +17,10 @@ const SALLES = [{ v: 'Saphir', l: 'Saphir (200 pers. max)' }, { v: 'Rubis', l: '
 const PRESTATIONS = [['presSalle', 'Location salle'], ['presTerrasse', 'Location terrasse'], ['presTraiteur', 'Service traiteur']];
 const FORMULES = ['Repas servi à table', 'Buffet à volonté'];
 const MODES_PAIE = ['Espèces', 'Mobile money', 'Virement'];
-const COMPTEURS = [{ v: 'salle', l: 'Volazato Salle' }, { v: 'petite', l: 'Petite salle + Maison' }];
+// l = nom utilisé dans le Sheet (ne pas changer) ; ind = repère du compteur sur place
+const COMPTEURS = [{ v: 'salle', l: 'Volazato Salle', ind: 'Compteur akaiky varavarana vy' }, { v: 'petite', l: 'Petite salle + Maison', ind: 'Compteur akaiky WC' }];
+const nomCompteurComplet = (c) => `${c.l} · ${c.ind}`;
+const OPTIONS_COMPTEURS = COMPTEURS.map((c) => ({ v: c.v, l: nomCompteurComplet(c) }));
 // Montants du contrat : [clé, libellé imprimé, libellé du formulaire, type, aide]. Même ordre que dans le script Google.
 const LIGNES_CONTRAT = [
   ['locSalle', 'LOCATION DE LA SALLE', 'Location de la salle', 'presSalle'],
@@ -48,7 +51,7 @@ function nettoyerMontants(o) {
 const EMPLOYEUR = { nom: 'Espace Volazato', adresse: 'Andohanimandroseza, route vers Ambohipo, 101 Antananarivo', contact: '034 46 070 77' };
 const CATS_DEFAUT = ['🏠 Kojakoja an-trano', '🛒 Sakafo', '🚗 Transport', '🏥 Santé', '📚 FORMATION', '💡 JIRAMA', '📶 Internet / Téléphone',
   '🎉 Loisirs', '👗 Vêtements', '🧑‍💼 Karama mpiasa', '🏢 LOCATION / Traiteur', '💊 Pharmacie', '🏦 Frais bancaires', '🎁 Cadeaux', '🚨 Imprévus', '📦 Autres'];
-const NOTIF_DEFAUT = { email: 'oui', saisies: 'oui', stock: 'oui', jirama: 'oui', jiramaSeuilKwh: '20', jiramaJours: '7' };
+const NOTIF_DEFAUT = { email: 'oui', saisies: 'oui', stock: 'oui', jirama: 'oui', jiramaSeuilKwh: '20', jiramaJours: '7', factures: 'oui', facturesJours: '2' };
 
 /* ---------- État local ---------- */
 const load = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k)); return v == null ? d : v; } catch (e) { return d; } };
@@ -199,18 +202,34 @@ function alertes(d) {
     COMPTEURS.forEach((c) => {
       const rl = d.releves.filter((r) => r.compteur === c.l);
       const der = rl[rl.length - 1];
-      if (!der) { out.push({ cle: `jirama|vide|${c.v}|${aujourdHui()}`, type: 'jirama', texte: `JIRAMA ${c.l} : aucun relevé de consommation saisi` }); return; }
-      if (seuil && der.kwh < seuil) out.push({ cle: `jirama|bas|${c.v}|${der.kwh}`, type: 'jirama', texte: `JIRAMA ${c.l} : plus que ${der.kwh} kWh, prévoir une recharge` });
+      if (!der) { out.push({ cle: `jirama|vide|${c.v}|${aujourdHui()}`, type: 'jirama', texte: `JIRAMA ${nomCompteurComplet(c)} : aucun relevé de consommation saisi` }); return; }
+      const estime = der.kwh + rechargesApres(d, c, der);
+      if (seuil && estime < seuil) out.push({ cle: `jirama|bas|${c.v}|${estime}`, type: 'jirama', texte: `JIRAMA ${nomCompteurComplet(c)} : plus que ${estime} kWh, prévoir une recharge` });
       const age = (Date.now() - new Date(der.quand || der.date).getTime()) / 86400000;
-      if (jours && age > jours) out.push({ cle: `jirama|vieux|${c.v}|${aujourdHui()}`, type: 'jirama', texte: `JIRAMA ${c.l} : pas de relevé depuis ${Math.floor(age)} jours` });
+      if (jours && age > jours) out.push({ cle: `jirama|vieux|${c.v}|${aujourdHui()}`, type: 'jirama', texte: `JIRAMA ${nomCompteurComplet(c)} : pas de relevé depuis ${Math.floor(age)} jours` });
     });
   }
-  d.contrats.filter((c) => c.reste < 0).forEach((c) => out.push({ cle: `caution|${c.numero}|${c.reste}`, type: 'jirama', texte: `Caution à rendre : ${nomClient(c)} (${ar(-c.reste)})` }));
+  d.contrats.filter((c) => c.reste < 0).forEach((c) => out.push({ cle: `caution|${c.numero}|${c.reste}`, type: 'caution', texte: `Caution à rendre : ${nomClient(c)} (${ar(-c.reste)})` }));
+  if (peut('finances') && n.factures === 'oui') out.push(...alertesFactures(d, num(n.facturesJours)));
   if (peut('controle') && n.saisies === 'oui') {
     const vu = load(LS.journalVu, '');
     const nouv = d.journal.filter((j) => j.profil !== 'Direction' && j.recu > vu);
     if (nouv.length) out.push({ cle: `saisies|${nouv[0].id}`, type: 'saisies', texte: `${nouv.length} nouvelle(s) saisie(s) de l'équipe`, go: 'controle' });
   }
+  return out;
+}
+
+// Factures récurrentes : rappel N jours avant l'échéance et le jour même (une fois par mois)
+function alertesFactures(d, avant) {
+  const auj = new Date(), dernier = new Date(auj.getFullYear(), auj.getMonth() + 1, 0).getDate();
+  const cleM = `${auj.getFullYear()}-${auj.getMonth() + 1}`, out = [];
+  (d.factures || []).forEach((f) => {
+    const j = Math.min(parseInt(f.jour, 10) || 0, dernier);
+    if (!j) return;
+    const r = j - auj.getDate();
+    if (r === 0) out.push({ cle: `facture|${f.nom}|${cleM}|jour`, type: 'facture', go: 'finances', texte: `📅 Facture « ${f.nom} » : échéance aujourd'hui (${f.montant})` });
+    else if (r > 0 && r <= avant) out.push({ cle: `facture|${f.nom}|${cleM}|avant`, type: 'facture', go: 'finances', texte: `📅 Facture « ${f.nom} » : échéance ${r === 1 ? 'demain' : `dans ${r} jours`}, le ${j} (${f.montant})` });
+  });
   return out;
 }
 
@@ -450,18 +469,29 @@ VUES.verrou = () => {
     </div>`;
 };
 
+// Boutons de l'appareil : petites icônes en haut de l'accueil
+function barreAppareil() {
+  const b = (attr, ico, txt) => `<button class="ab" ${attr} title="${txt}" aria-label="${txt}"><span class="ab-i">${ico}</span><span class="ab-t">${txt}</span></button>`;
+  return `<div class="appareil">
+      ${b('data-act="sync"', '🔄', 'Synchro')}
+      ${b('data-go="notifs"', '🔔', 'Alertes')}
+      ${b('data-go="monPin"', '🔑', 'Mon PIN')}
+      ${estDirection() ? b('data-go="parametres"', '⚙️', 'Réglages') : ''}
+      ${b('data-act="deco"', '🚪', 'Retirer')}
+    </div>
+    <p class="appareil-info">${nomProfil(actif)} · ${esc(profil().nom)} · Sheet reçu ${ref.maj ? new Date(ref.maj).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : 'jamais'} · v${VERSION}
+    ${derniereErreur ? `<br><span style="color:var(--rouge)">Dernière erreur : ${esc(derniereErreur)}</span>` : ''}</p>`;
+}
+
 VUES.accueil = () => {
   const d = donnees();
-  const al = alertes(d);
+  const al = alertes(d).filter((a) => a.type === 'saisies' || a.type === 'caution');
   const impayes = d.contrats.filter((c) => c.reste > 0);
-  let tete = `<h1>Bonjour ${esc(profil().nom)} 👋</h1>`, bas = '';
+  const m = moisRoute();
+  let stats = '', factures = '';
   if (peut('finances') && d.mois) {
-    const m = moisRoute();
     const cm = d.mois[m] || {};
-    const an = d.mois.reduce((a, x) => ({ r: a.r + x.revenus, d: a.d + x.depenses }), { r: 0, d: 0 });
-    tete = `
-      <h1>Tableau de bord</h1>
-      ${navMois('accueil', m)}
+    stats = `
       <div class="stats">
         <div class="stat stat-rev"><div class="k">💚 Revenus</div><div class="v pos">${ar(cm.revenus)}</div></div>
         <div class="stat stat-dep"><div class="k">🔴 Dépenses</div><div class="v neg">${ar(cm.depenses)}</div></div>
@@ -469,55 +499,37 @@ VUES.accueil = () => {
         <div class="stat"><div class="k">📝 Reste à encaisser</div><div class="v">${ar(impayes.reduce((a, c) => a + c.reste, 0))}</div></div>
       </div>
       ${grapheSixMois(d, m)}`;
-    bas = `
-      <h2>Année</h2>
-      <div class="card list">
-        ${d.mois.filter((x) => x.revenus || x.depenses).map((x) => ligne(x.mois, `Revenus ${ar(x.revenus)} · Dépenses ${ar(x.depenses)}`, `<span class="v ${x.solde >= 0 ? 'pos' : 'neg'}">${ar(x.solde)}</span>`)).join('') || '<div class="empty">Aucune donnée.</div>'}
-        ${ligne('Total', `Revenus ${ar(an.r)} · Dépenses ${ar(an.d)}`, `<b>${ar(an.r - an.d)}</b>`)}
-      </div>
-      ${(d.factures || []).length ? `<h2>Factures récurrentes</h2><div class="card list">${d.factures.map((f) => ligne(esc(f.nom), `${esc(f.montant)} · le ${esc(f.jour)}`, `<span class="pill ${/retard/i.test(f.statut) ? 'err' : /bient/i.test(f.statut) ? 'warn' : /pay/i.test(f.statut) ? 'ok' : ''}">${esc(f.statut)}</span>`)).join('')}</div>` : ''}`;
+    factures = (d.factures || []).length ? `<h2>Factures récurrentes</h2><div class="card list">${d.factures.map((f) => ligne(esc(f.nom), `${esc(f.montant)} · le ${esc(f.jour)}`, `<span class="pill ${/retard/i.test(f.statut) ? 'err' : /bient/i.test(f.statut) ? 'warn' : /pay/i.test(f.statut) ? 'ok' : ''}">${esc(f.statut)}</span>`)).join('')}</div>` : '';
   }
-  const actions = [
-    ['stockForm', '📦', 'Mouvement de stock', 'Entrée ou sortie'],
-    ['contratForm', '📝', 'Nouveau contrat', 'Location de salle'],
-    ['paiementForm', '💳', 'Paiement client', 'Sur un contrat'],
-    ['releveForm', '🔌', 'Relevé JIRAMA', 'kWh restants'],
-    ['jiramaForm', '💡', 'Recharge JIRAMA', 'Montant + kWh']
-  ];
-  const sec = { stockForm: 'stock', contratForm: 'contrats', paiementForm: 'contrats', releveForm: 'jirama', jiramaForm: 'jirama' };
-  const visibles = actions.filter((a) => peut(sec[a[0]]));
-  if (peut('controle')) visibles.unshift(['controle', '🔎', 'Contrôle', 'Saisies de l\'équipe']);
-  if (peut('paie')) visibles.unshift(['paie', '💵', 'Paie du mois', 'Fiches de paie']);
-  if (peut('finances')) visibles.unshift(['financeForm', '💰', 'Opération', 'Revenu ou dépense']);
-  const mAcc = moisRoute();
-  const graphes = (peut('contrats') || peut('reservations') ? grapheOccupation(d, mAcc) : '') + (peut('contrats') ? grapheEncaisser(d) : '');
+  const graphes = (peut('contrats') || peut('reservations') ? grapheOccupation(d, m) : '') + (peut('contrats') ? grapheEncaisser(d) : '');
   return `
-    ${tete}
+    <h1>${peut('finances') ? 'Tableau de bord' : `Bonjour ${esc(profil().nom)} 👋`}</h1>
+    ${barreAppareil()}
     ${al.length ? `<div class="alertes">${al.map((a) => `<div class="alerte ${a.type}" ${a.go ? `data-go="${a.go}"` : ''}>${esc(a.texte)}</div>`).join('')}</div>` : ''}
-    ${graphes ? `<h2>En un coup d'œil</h2>${peut('finances') ? '' : navMois('accueil', mAcc)}${graphes}` : ''}
-    <h2>Saisir</h2>
-    <div class="tiles">${visibles.map((a) => `<button class="tile" data-go="${a[0]}"><div class="ico">${a[1]}</div><div class="t">${a[2]}</div><div class="s">${a[3]}</div></button>`).join('')}</div>
-    ${blocAttente()}
-    ${bas}
-    ${impayes.length && peut('contrats') ? `<h2>Contrats avec reste à payer</h2><div class="card list">${impayes.slice(0, 8).map(ligneContrat).join('')}</div>` : ''}
-    <h2>Appareil</h2>
-    <div class="card">
-      <p class="hint">Profil : <b>${nomProfil(actif)}</b> · ${esc(profil().nom)}<br>
-      Données du Sheet reçues : ${ref.maj ? new Date(ref.maj).toLocaleString('fr-FR') : 'jamais'}<br>
-      ${derniereErreur ? `<span style="color:var(--rouge)">Dernière erreur : ${esc(derniereErreur)}</span><br>` : ''}Version ${VERSION}</p>
-      <div class="row2">
-        <button class="btn sec" data-act="sync">Synchroniser</button>
-        <button class="btn sec" data-go="notifs">🔔 Notifications</button>
-      </div>
-      <div class="row2">
-        <button class="btn sec" data-go="monPin">🔑 Changer mon PIN</button>
-        ${estDirection() ? '<button class="btn sec" data-go="parametres">⚙️ Paramètres</button>' : ''}
-      </div>
-      <div class="row2">
-        <button class="btn ghost" data-act="verrou">🔒 Verrouiller</button>
-        <button class="btn ghost" data-act="deco">Retirer ce profil</button>
-      </div>
-    </div>`;
+    ${navMois('accueil', m)}
+    ${stats}
+    ${graphes}
+    ${factures}`;
+};
+
+/* Saisir : toutes les saisies au même endroit */
+VUES.saisir = () => {
+  const actions = [
+    ['financeForm', '💰', 'Opération', 'Revenu ou dépense', 'finances'],
+    ['contratForm', '📝', 'Nouveau contrat', 'Location de salle', 'contrats'],
+    ['paiementForm', '💳', 'Paiement client', 'Sur un contrat', 'contrats'],
+    ['stockForm', '📦', 'Mouvement de stock', 'Entrée ou sortie', 'stock'],
+    ['produitForm', '🏷️', 'Nouveau produit', 'Ajouter au stock', 'stock'],
+    ['releveForm', '🔌', 'Relevé JIRAMA', 'kWh restants', 'jirama'],
+    ['jiramaForm', '💡', 'Recharge JIRAMA', 'Montant + kWh', 'jirama'],
+    ['paie', '💵', 'Paie du mois', 'Fiches de paie', 'paie'],
+    ['employeForm', '👤', 'Salarié', 'Ajouter à l\'équipe', 'equipe'],
+    ['controle', '🔎', 'Contrôle', 'Saisies de l\'équipe', 'controle']
+  ].filter((a) => peut(a[4]));
+  return `
+    <h1>➕ Saisir</h1>
+    <div class="tiles">${actions.map((a) => `<button class="tile" data-go="${a[0]}"><div class="ico">${a[1]}</div><div class="t">${a[2]}</div><div class="s">${a[3]}</div></button>`).join('')}</div>
+    ${blocAttente()}`;
 };
 
 function blocAttente() {
@@ -526,35 +538,66 @@ function blocAttente() {
     `${dhFr(o.cree)}${o.erreur ? ` · <span style="color:var(--rouge)">${esc(o.erreur)}</span>` : ''}`,
     o.erreur ? `<button class="back" data-suppr="${o.id}">Supprimer</button>` : '<span class="pill warn">⏳</span>')).join('')}
     ${miens.some((o) => o.erreur) ? '<button class="btn sec" data-act="retry">Réessayer les saisies refusées</button>' : ''}</div>` : '';
-  const h = hist.filter((x) => !x.role || x.role === actif);
-  const envoyes = h.length ? `<h2>Mes derniers envois</h2><div class="card list">${h.slice(0, 6).map((x) => ligne(esc(x.libelle), dhFr(x.quand), '<span class="pill ok">✔</span>')).join('')}</div>` : '';
-  return enAttente + envoyes;
+  return enAttente;
 }
 
-/* Stock */
+/* Stock : même calcul que le Sheet (entrées − sorties du mois choisi) */
+function stockDuMois(d, m, an) {
+  const mv = d.mouvements.filter((x) => { const t = new Date(x.date); return t.getMonth() === m && t.getFullYear() === an; });
+  const par = {};
+  mv.forEach((x) => { const p = par[x.nom] || (par[x.nom] = { e: 0, s: 0 }); if (x.mouvement === 'Sortie') p.s += x.qte; else p.e += x.qte; });
+  const noms = d.produits.map((p) => p.nom);
+  d.stock.forEach((x) => { if (!noms.includes(x.nom)) noms.push(x.nom); });
+  Object.keys(par).forEach((n) => { if (!noms.includes(n)) noms.push(n); });
+  const items = noms.map((nom) => {
+    const p = d.produits.find((x) => x.nom === nom) || {};
+    const e = (par[nom] || {}).e || 0, so = (par[nom] || {}).s || 0, qte = e - so, seuil = num(p.seuil);
+    const etat = seuil > 0 && qte <= 0 ? 'rupture' : seuil > 0 && qte < seuil ? 'bas' : 'ok';
+    return { nom, id: p.id || '', seuil, e, s: so, qte, etat, attente: !!p.attente };
+  });
+  return { items, mv };
+}
+
 VUES.stock = () => {
   const d = donnees();
   const q = (route.p && route.p.q) || '';
+  const f = (route.p && route.p.f) || 'tous';
   const m = moisRoute();
   const an = new Date().getFullYear();
-  const items = d.stock.filter((s) => !q || s.nom.toLowerCase().includes(q.toLowerCase()));
-  const mv = d.mouvements.filter((x) => { const t = new Date(x.date); return t.getMonth() === m && t.getFullYear() === an; })
-    .filter((x) => !q || x.nom.toLowerCase().includes(q.toLowerCase()));
+  const { items, mv } = stockDuMois(d, m, an);
+  const cherche = (x) => !q || x.nom.toLowerCase().includes(q.toLowerCase()) || x.id.toLowerCase().includes(q.toLowerCase());
+  const nb = { tous: items.length, bas: items.filter((x) => x.etat !== 'ok').length, rupture: items.filter((x) => x.etat === 'rupture').length };
+  const vus = items.filter(cherche).filter((x) => f === 'tous' || (f === 'bas' ? x.etat !== 'ok' : x.etat === 'rupture'));
   const tot = (k) => mv.filter((x) => x.mouvement === k).reduce((a, x) => a + x.qte, 0);
+  const ETAT = { ok: ['ok', 'OK'], bas: ['warn', 'Stock bas'], rupture: ['err', 'Rupture'] };
+  const carte = (x) => {
+    const max = Math.max(x.qte, x.seuil * 2, 1);
+    const pc = Math.max(0, Math.min(100, (x.qte / max) * 100));
+    return `<button class="pcard st-${x.etat}" data-go="stockForm" data-p="${esc(x.id + '|' + x.nom)}" aria-label="${esc(x.nom)} : ${x.qte}">
+      <div class="pc-h"><span class="pc-n">${esc(x.nom)}</span>${x.seuil > 0 ? `<span class="pill ${ETAT[x.etat][0]}">${ETAT[x.etat][1]}</span>` : ''}</div>
+      <div class="pc-q"><b>${x.qte}</b>${x.seuil > 0 ? `<span>seuil ${x.seuil}</span>` : ''}</div>
+      <div class="pc-bar">${x.seuil > 0 ? `<i style="left:${Math.min(100, (x.seuil / max) * 100)}%"></i>` : ''}<span style="width:${pc}%"></span></div>
+      <div class="pc-mv"><span>⬇️ +${x.e}</span><span>⬆️ −${x.s}</span><span class="pc-id">${esc(x.id)}${x.attente ? ' ⏳' : ''}</span></div>
+    </button>`;
+  };
+  const puce = (k, t) => `<button class="chip ${f === k ? 'on' : ''}" data-sf="${k}">${t} <b>${nb[k]}</b></button>`;
   return `
     <h1>📦 Stock</h1>
     <div class="row2"><button class="btn" data-go="stockForm">+ Entrée / Sortie</button><button class="btn sec" data-go="produitForm">+ Ajouter un produit</button></div>
-    <h2>Mouvements du mois</h2>
-    ${navMois('stock', m, { q })}
-    <div class="stats"><div class="stat"><div class="k">⬇️ Entrées</div><div class="v pos">${tot('Entrée')}</div></div><div class="stat"><div class="k">⬆️ Sorties</div><div class="v neg">${tot('Sortie')}</div></div></div>
-    <div class="card list">${mv.slice().reverse().slice(0, 60).map((x) => ligne(esc(x.nom), `${dFr(x.date)} · ${esc(x.qui || '')}${x.attente ? ' · ⏳' : ''}`, `<span class="pill ${x.mouvement === 'Sortie' ? 'err' : 'ok'}">${x.mouvement === 'Sortie' ? '−' : '+'}${x.qte}</span>`)).join('') || '<div class="empty">Aucun mouvement ce mois-ci.</div>'}</div>
-    <h2>Stock actuel ${d.periodeStock ? '· ' + esc(d.periodeStock.trim()) : ''}</h2>
-    <input class="search" id="qStock" type="search" placeholder="Chercher un produit…" value="${esc(q)}">
-    <div class="card list cols">${items.map((s) => {
-      const p = d.produits.find((x) => x.nom === s.nom) || {};
-      const bas = p.seuil > 0 && s.qte < p.seuil;
-      return ligne(esc(s.nom), `${p.id ? esc(p.id) + ' · ' : ''}seuil ${p.seuil || 0}${s.attente ? ' · ⏳ non envoyé' : ''}`, `<span class="pill ${bas ? 'err' : 'ok'}">${s.qte}</span>`);
-    }).join('') || '<div class="empty">Aucun produit. Synchronise une première fois avec Internet.</div>'}</div>`;
+    ${navMois('stock', m, { q, f })}
+    <div class="stats stats3">
+      <div class="stat stat-rev"><div class="k">⬇️ Entrées</div><div class="v">${tot('Entrée')}</div></div>
+      <div class="stat stat-dep"><div class="k">⬆️ Sorties</div><div class="v">${tot('Sortie')}</div></div>
+      <div class="stat"><div class="k">⚠️ Sous le seuil</div><div class="v">${nb.bas}</div></div>
+    </div>
+    <h2>Stock · ${MOIS[m]} ${an}</h2>
+    <input class="search" id="qStock" type="search" placeholder="Chercher un produit ou un ID…" value="${esc(q)}">
+    <div class="chips">${puce('tous', 'Tous')}${puce('bas', 'Sous le seuil')}${puce('rupture', 'En rupture')}</div>
+    <div class="pgrid">${vus.map(carte).join('') || '<div class="empty">Aucun produit ici.</div>'}</div>
+    <p class="hint aide">Comme dans le Sheet : stock du mois = entrées − sorties du mois choisi. Touche un produit pour saisir un mouvement.</p>
+    <details class="card mv-det"><summary>Mouvements de ${MOIS[m]} (${mv.length})</summary>
+      <div class="list">${mv.slice().reverse().slice(0, 80).map((x) => ligne(esc(x.nom), `${dFr(x.date)} · ${esc(x.qui || '')}${x.attente ? ' · ⏳' : ''}`, `<span class="pill ${x.mouvement === 'Sortie' ? 'err' : 'ok'}">${x.mouvement === 'Sortie' ? '−' : '+'}${x.qte}</span>`)).join('') || '<div class="empty">Aucun mouvement ce mois-ci.</div>'}</div>
+    </details>`;
 };
 
 VUES.produitForm = () => `
@@ -574,7 +617,7 @@ VUES.stockForm = () => {
     <h1>Mouvement de stock</h1>
     ${formulaire('fStock', [
       { n: 'mouvement', l: 'Mouvement', t: 'seg', o: ['Entrée', 'Sortie'], v: 'Sortie', req: true },
-      { n: 'produit', l: 'Produit', t: 'select', vide: 'Choisir…', o: d.produits.map((p) => ({ v: p.id + '|' + p.nom, l: p.nom })), req: true },
+      { n: 'produit', l: 'Produit', t: 'select', vide: 'Choisir…', o: d.produits.map((p) => ({ v: p.id + '|' + p.nom, l: p.nom })), v: typeof route.p === 'string' ? route.p : '', req: true },
       [{ n: 'quantite', l: 'Quantité', t: 'number', req: true }, { n: 'date', l: 'Date', t: 'date', v: aujourdHui(), req: true }],
       { n: 'qui', l: 'Qui ?', t: 'select', o: QUI_STOCK, v: estDirection() ? 'Gérant' : 'Employé' },
       { n: 'note', l: 'Note', t: 'textarea', ph: 'Ex. sortie pour le mariage du 12' }
@@ -583,6 +626,11 @@ VUES.stockForm = () => {
 };
 
 /* JIRAMA : recharges + relevés de consommation */
+// kWh rechargés depuis un relevé (une recharge le même jour à 00:00 qu'un relevé « avant recharge » compte après lui)
+function rechargesApres(d, c, rel) {
+  const t0 = new Date(rel.quand || rel.date).getTime();
+  return (d.recharges[c.v] || []).filter((x) => new Date(x.date).getTime() >= t0).reduce((s, x) => s + num(x.kwh), 0);
+}
 function analyseCompteur(d, c) {
   const rl = d.releves.filter((r) => r.compteur === c.l).sort((a, b) => String(a.quand || a.date).localeCompare(String(b.quand || b.date)));
   const rc = (d.recharges[c.v] || []);
@@ -590,12 +638,14 @@ function analyseCompteur(d, c) {
   for (let i = rl.length - 1; i >= Math.max(1, rl.length - 6); i--) {
     const a = rl[i - 1], b = rl[i];
     const ta = new Date(a.quand || a.date).getTime(), tb = new Date(b.quand || b.date).getTime();
-    const achete = rc.filter((x) => { const t = new Date(x.date).getTime(); return t > ta && t <= tb; }).reduce((s, x) => s + num(x.kwh), 0);
+    // Une recharge à la même heure qu'un relevé compte après lui (relevé « avant recharge »)
+    const achete = rc.filter((x) => { const t = new Date(x.date).getTime(); return t >= ta && t < tb; }).reduce((s, x) => s + num(x.kwh), 0);
     const conso = a.kwh + achete - b.kwh;
     const jours = Math.max((tb - ta) / 86400000, 0.04);
     lignes.push({ b, conso, parJour: conso / jours, achete });
   }
-  return { dernier: rl[rl.length - 1], lignes, recharges: rc.slice(-3).reverse() };
+  const dernier = rl[rl.length - 1];
+  return { dernier, apres: dernier ? rechargesApres(d, c, dernier) : 0, lignes, recharges: rc.slice(-3).reverse() };
 }
 
 VUES.jirama = () => {
@@ -605,8 +655,8 @@ VUES.jirama = () => {
     <div class="row2"><button class="btn" data-go="releveForm">🔌 Relevé de consommation</button><button class="btn sec" data-go="jiramaForm">💡 Recharge</button></div>
     ${COMPTEURS.map((c) => {
       const a = analyseCompteur(d, c);
-      return `<h2>${c.l}</h2><div class="card list">
-        ${ligne('Dernier relevé', a.dernier ? `${dhFr(a.dernier.quand) || dFr(a.dernier.date)}${a.dernier.attente ? ' · ⏳' : ''}` : 'aucun', a.dernier ? `<b>${a.dernier.kwh} kWh</b>` : '')}
+      return `<h2>${c.l} <span class="cpt-ind">· ${c.ind}</span></h2><div class="card list">
+        ${ligne('Dernier relevé', a.dernier ? `${dhFr(a.dernier.quand) || dFr(a.dernier.date)}${a.dernier.attente ? ' · ⏳' : ''}` : 'aucun', a.dernier ? `<b>${a.dernier.kwh} kWh</b>${a.apres ? `<div class="hint m0">+ ${a.apres} kWh rechargés ensuite</div>` : ''}` : '')}
         ${a.lignes.map((x) => ligne(`Consommé : ${x.conso.toFixed(1)} kWh`, `jusqu'au ${dhFr(x.b.quand) || dFr(x.b.date)}${x.achete ? ` · recharge ${x.achete} kWh` : ''}`, `<span class="pill ${x.conso < 0 ? 'err' : ''}">${x.parJour.toFixed(1)} kWh/j</span>`)).join('')}
         ${a.recharges.map((x) => ligne(`Recharge ${x.kwh} kWh`, `${dFr(x.date)} · ${esc(x.mois || '')}${x.attente ? ' · ⏳' : ''}`, ar(num(x.montantVolazato) + num(x.montantTahina)))).join('')}
       </div>`;
@@ -621,7 +671,7 @@ VUES.releveForm = () => {
   <h1>🔌 Relevé de consommation</h1>
   <p class="hint">Lis le nombre de kWh restants affiché sur le compteur.</p>
   ${formulaire('fReleve', [
-    { n: 'compteur', l: 'Compteur', t: 'select', o: COMPTEURS, req: true },
+    { n: 'compteur', l: 'Compteur', t: 'select', o: OPTIONS_COMPTEURS, req: true },
     [{ n: 'date', l: 'Date', t: 'date', v: aujourdHui(), req: true }, { n: 'heure', l: 'Heure', t: 'time', v: `${pad(n.getHours())}:${pad(n.getMinutes())}` }],
     { n: 'kwh', l: 'kWh restants au compteur', t: 'number', req: true },
     { n: 'note', l: 'Note', t: 'textarea', ph: 'Ex. après le mariage de samedi' }
@@ -633,7 +683,7 @@ VUES.jiramaForm = () => `
   <h1>💡 Recharge JIRAMA</h1>
   <p class="hint">Une ligne par recharge, comme dans les onglets JIRAMA du Sheet.</p>
   ${formulaire('fJirama', [
-    { n: 'compteur', l: 'Compteur', t: 'select', o: COMPTEURS, req: true },
+    { n: 'compteur', l: 'Compteur', t: 'select', o: OPTIONS_COMPTEURS, req: true },
     [{ n: 'date', l: 'Date', t: 'date', v: aujourdHui(), req: true }, { n: 'mois', l: 'Mois', t: 'select', o: MOIS_JIRAMA, v: MOIS_JIRAMA[new Date().getMonth()] }],
     [{ n: 'montantVolazato', l: 'Montant Volazato (Ar)', t: 'number' }, { n: 'montantTahina', l: 'Montant Tahina Confection (Ar)', t: 'number' }],
     [{ n: 'kwh', l: 'kWh achetés', t: 'number', req: true }, { n: 'reste', l: 'Reste conso (kWh)', t: 'number', aide: 'Ce qui restait au compteur avant la recharge' }]
@@ -881,9 +931,13 @@ VUES.notifs = () => {
     { n: 'jirama', l: '💡 Vérification de la consommation JIRAMA', t: 'switch', v: n.jirama },
     [{ n: 'jiramaSeuilKwh', l: 'Alerter sous (kWh restants)', t: 'number', v: n.jiramaSeuilKwh }, { n: 'jiramaJours', l: 'Rappel si pas de relevé depuis (jours)', t: 'number', v: n.jiramaJours }]
   ];
+  if (peut('finances')) {
+    champs.push({ n: 'factures', l: '📅 Échéance des factures récurrentes', t: 'switch', v: n.factures, aide: 'Rappel le jour de l\'échéance (JIRAMA, Sakafo mpiasa…), une fois par mois.' },
+      { n: 'facturesJours', l: 'Prévenir aussi … jours avant (0 = seulement le jour même)', t: 'number', v: n.facturesJours });
+  }
   if (estDirection()) {
     champs.unshift({ n: 'saisies', l: '📝 Nouvelles saisies de la réception', t: 'switch', v: n.saisies });
-    champs.push({ n: 'email', l: '✉️ Recevoir aussi un e-mail chaque soir (19 h)', t: 'switch', v: n.email, aide: 'Résumé des saisies de la réception, du stock bas et des alertes JIRAMA, envoyé à l\'adresse Google du Sheet.' });
+    champs.push({ n: 'email', l: '✉️ Recevoir aussi un e-mail chaque soir (19 h)', t: 'switch', v: n.email, aide: 'Résumé des saisies de la réception, du stock bas, des alertes JIRAMA et des factures à payer, envoyé à l\'adresse Google du Sheet.' });
   }
   return `
     <button class="back" data-go="accueil">← Accueil</button>
@@ -1199,7 +1253,7 @@ VUES.monPin = () => `
 /* ---------- Navigation ---------- */
 function onglets() {
   if (!actif) return [];
-  const tous = [['accueil', '🏠', 'Accueil', ''], ['finances', '💰', 'Finances', 'finances'], ['clients', '📝', 'Clients', 'contrats'], ['reservations', '📅', 'Agenda', 'reservations'],
+  const tous = [['accueil', '🏠', 'Accueil', ''], ['saisir', '➕', 'Saisir', ''], ['finances', '💰', 'Finances', 'finances'], ['clients', '📝', 'Clients', 'contrats'], ['reservations', '📅', 'Agenda', 'reservations'],
     ['stock', '📦', 'Stock', 'stock'], ['jirama', '💡', 'JIRAMA', 'jirama'], ['equipe', '👥', 'Équipe', 'equipe|paie'], ['controle', '🔎', 'Contrôle', 'controle']];
   return tous.filter((o) => !o[3] || o[3].split('|').some(peut));
 }
@@ -1282,6 +1336,7 @@ function brancher() {
     });
   };
   recherche('qStock'); recherche('qClients');
+  document.querySelectorAll('[data-sf]').forEach((el) => el.addEventListener('click', () => aller('stock', Object.assign({}, route.p && typeof route.p === 'object' ? route.p : {}, { f: el.dataset.sf }))));
 
   document.querySelectorAll('.mois-nav').forEach((nav) => {
     const sel = nav.querySelector('select');
