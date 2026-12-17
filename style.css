@@ -184,6 +184,7 @@ body.verrouille .tabs { display: none; }
 /* Documents imprimables (contrat, fiche de paie) */
 .doc { background: #fff; border: 1px solid var(--bord); border-radius: var(--rayon); padding: 24px; font-size: 14px; line-height: 1.55; }
 .doc-titre { text-align: center; color: var(--brun); margin: 0 0 4px; text-transform: uppercase; letter-spacing: .03em; }
+.doc-date { text-transform: none; white-space: nowrap; }
 .doc-num { text-align: center; color: var(--gris-texte); margin: 0 0 14px; font-size: 12px; }
 .doc h4 { margin: 16px 0 4px; color: var(--brun); font-size: 13px; letter-spacing: .05em; }
 .doc p { margin: 4px 0; }

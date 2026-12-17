@@ -3,7 +3,7 @@
  * dès qu'il y a du réseau. Aucune donnée n'est stockée sur GitHub. */
 'use strict';
 
-const VERSION = '1.12.0';
+const VERSION = '1.13.1';
 const LS = { cfg: 'vz_cfg', file: 'vz_file', hist: 'vz_hist', vus: 'vz_notifies', ref: (r) => 'vz_ref_' + r, journalVu: 'vz_journal_vu' };
 const VERROU_MINUTES = 5;
 const MOIS = ['Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin', 'Juillet', 'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre'];
@@ -29,6 +29,7 @@ const LIGNES_CONTRAT = [
   ['parasol', 'LOCATION PARASOL GASY', 'Location parasol gasy', 'option'],
   ['chapiteau', 'LOCATION CHAPITEAU', 'Location chapiteau', 'option'],
   ['congelateur', 'LOCATION CONGÉLATEUR', 'Location congélateur', 'option'],
+  ['vaisselle', 'VAISSELLE', 'Vaisselle', 'option'],
   ['droitSono', 'DROIT DE SONO', 'Droit de sono', 'option', "Si le client ne prend pas la sono de l'Espace"],
   ['droitBouchon', 'DROIT DE BOUCHON', 'Droit de bouchon', 'option', "Si le client apporte des boissons de l'extérieur"],
   ['droitElec', "DROIT POUR L'ÉLECTRICITÉ", "Droit pour l'électricité", 'option', 'Appareils électroménagers : four, robot mixeur…'],
@@ -79,6 +80,9 @@ const pad = (n) => String(n).padStart(2, '0');
 const isoDate = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const aujourdHui = () => isoDate(new Date());
 const ar = (n) => Math.round(Number(n) || 0).toLocaleString('fr-FR').replace(/[  ]/g, ' ') + ' Ar';
+const MOIS_COURTS = ['Janv', 'Févr', 'Mars', 'Avr', 'Mai', 'Juin', 'Juil', 'Août', 'Sept', 'Oct', 'Nov', 'Déc'];
+// « 19 Déc 2026 » (titre du contrat)
+const dLong = (iso) => { const m = String(iso || '').match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? `${Number(m[3])} ${MOIS_COURTS[Number(m[2]) - 1]} ${m[1]}` : (iso || ''); };
 const dFr = (iso) => { const m = String(iso || '').match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? `${m[3]}/${m[2]}/${m[1]}` : (iso || ''); };
 const dhFr = (iso) => iso ? new Date(iso).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
 const num = (v) => { const n = Number(String(v == null ? '' : v).replace(/\s/g, '').replace(',', '.')); return isNaN(n) ? 0 : n; };
@@ -713,9 +717,9 @@ VUES.contrat = () => {
   const c = donnees().contrats.find((k) => k.numero === route.p);
   if (!c) return '<button class="back" data-go="clients">← Contrats</button><p class="empty">Contrat introuvable.</p>';
   const infos = [['N° contrat', c.numero], ['Fait le', dFr(c.dateContrat)], ['Né(e) le / à', c.naissance], ['Adresse', c.adresse], ['N° Tél', c.telephone], ['Facebook', c.facebook],
-    ['Prestations', listePrestations(c).join(', ')], ['Lieu', lieu(c)], ['Événement', c.evenement], ['Nombre de personnes', num(c.nbPersonnes) ? String(c.nbPersonnes) : ''], ['Thème / code couleur', c.theme],
+    ['Date de l\'événement', dLong(c.dateEvenement || c.debut)], ['Prestations', listePrestations(c).join(', ')], ['Lieu', lieu(c)], ['Événement', c.evenement], ['Nombre de personnes', num(c.nbPersonnes) ? String(c.nbPersonnes) : ''], ['Thème / code couleur', c.theme],
     ['Service traiteur', aPresta(c, 'Service traiteur') ? `${c.formule || ''}${(c.plats || []).length ? ' · ' + c.plats.map((x) => x.nom + (x.qte ? ' (' + x.qte + ')' : '')).join(', ') : ''}` : ''], ['Début', `${dFr(c.debut)}${c.heureDebut ? ' à ' + c.heureDebut : ''}`], ['Fin', `${dFr(c.fin)} à 19 h 00`]]
-    .concat(LIGNES_CONTRAT.filter((l) => num(c[l[0]])).map((l) => [l[1], ar(c[l[0]])]))
+    .concat(LIGNES_CONTRAT.filter((l) => num(c[l[0]])).map((l) => [l[1] + (l[0] === 'locMateriel' && c.nomMateriel ? ` (${c.nomMateriel})` : ''), ar(c[l[0]])]))
     .concat(num(c.cautionDeduite) ? [['Caution déduite', '− ' + ar(c.cautionDeduite)]] : [])
     .concat([['TOTAL', ar(c.total)], ['Déjà payé', ar(c.paye)], [c.reste < 0 ? 'À rendre au client' : 'Reste à payer', ar(Math.abs(c.reste))], ['Statut', c.statut],
       ['Matériel', c.etatMateriel ? `${c.etatMateriel} (vérifié le ${dFr(c.cautionLe)})` : (num(c.caution) ? 'pas encore vérifié' : '')], ['Note', c.note]]);
@@ -762,6 +766,7 @@ VUES.contratForm = () => {
   const v = (k, def) => (c && c[k] != null && c[k] !== '' ? c[k] : (def == null ? '' : def));
   const champs = [
     '<h2>Client</h2>',
+    { n: 'dateEvenement', l: 'Contrat de location du (date de l\'événement)', t: 'date', v: v('dateEvenement', v('debut', debutPropose)) },
     { n: 'numero', l: 'N° contrat (automatique)', v: v('numero', nouveauNumero(d)), req: true, ro: true },
     [{ n: 'nom', l: 'Nom', v: v('nom'), req: true }, { n: 'prenom', l: 'Prénom', v: v('prenom') }],
     { n: 'naissance', l: 'Date et lieu de naissance', v: v('naissance'), ph: 'Ex. 12/05/1994 à Antsirabe' },
@@ -779,7 +784,7 @@ VUES.contratForm = () => {
     `<label>Plats commandés par le client</label><div id="plats">${((c && c.plats && c.plats.length) ? c.plats : [{}, {}]).map((x, i) => ligneHtmlPlat(i, x.nom, x.qte)).join('')}</div>
      <button type="button" class="btn ghost" id="ajoutPlat">+ Ajouter un plat</button></div>`,
     '<h2>Durée</h2>',
-    [{ n: 'debut', l: 'Contrat de location du (date de l\'événement)', t: 'date', v: v('debut', debutPropose), req: true }, { n: 'heureDebut', l: 'à (heure)', t: 'time', v: v('heureDebut') }],
+    [{ n: 'debut', l: 'Début de l\'événement', t: 'date', v: v('debut', debutPropose), req: true }, { n: 'heureDebut', l: 'à (heure)', t: 'time', v: v('heureDebut') }],
     { n: 'fin', l: 'Elle prend fin le (à 19 h 00)', t: 'date', v: v('fin', debutPropose), req: true },
     '<div id="dispo" class="dispo"></div>',
     '<h2>Montants (Ar)</h2>',
@@ -794,8 +799,8 @@ VUES.contratForm = () => {
         <label class="switch"><input type="checkbox" id="f_opt_${l[0]}" name="opt_${l[0]}" value="oui" ${on ? 'checked' : ''}><span></span></label></div>`;
     }).join('') + '</div>',
     '<h2>Autres montants</h2>',
-    [{ n: 'locMateriel', l: 'Autre location de matériel', t: 'number', v: v('locMateriel') }, { n: 'caution', l: 'Caution', t: 'number', v: v('caution') }],
-    { n: 'boissons', l: 'Commande boissons', t: 'number', v: v('boissons') },
+    [{ n: 'nomMateriel', l: 'Autre location de matériel : lequel ?', v: v('nomMateriel'), ph: 'Ex. 10 tables rondes' }, { n: 'locMateriel', l: 'Montant (Ar)', t: 'number', v: v('locMateriel') }],
+    [{ n: 'caution', l: 'Caution', t: 'number', v: v('caution') }, { n: 'boissons', l: 'Commande boissons', t: 'number', v: v('boissons') }],
     '<div class="card total-box"><div class="row2"><div><div class="hint m0">TOTAL</div><b id="cTotal"></b></div><div><div class="hint m0">Avance 50 %</div><b id="cAvance"></b></div></div></div>'
   ];
   if (!c) champs.push([{ n: 'acompte', l: 'Avance reçue maintenant (Ar)', t: 'number', aide: 'Laisse vide si rien n\'est payé' }, { n: 'compte', l: 'Reçue sur', t: 'select', o: COMPTES }]);
@@ -812,7 +817,7 @@ VUES.contratDoc = () => {
   return `
     <div class="noprint"><button class="back" data-go="contrat" data-p="${esc(c.numero)}">← Retour</button></div>
     <div class="doc">
-      <img class="doc-logo" src="icons/logo.png" alt="Volazato"><h3 class="doc-titre">CONTRAT DE LOCATION DU ${dFr(c.debut)}</h3>
+      <img class="doc-logo" src="icons/logo.png" alt="Volazato"><h3 class="doc-titre">CONTRAT DE LOCATION DU <span class="doc-date">${dLong(c.dateEvenement || c.debut)}</span></h3>
       <p class="doc-num">N° ${esc(c.numero)}</p>
       <p>Nom : <b>${v(c.nom)}</b></p>
       <p>Prénom : <b>${v(c.prenom)}</b></p>
@@ -838,7 +843,7 @@ VUES.contratDoc = () => {
       <p>Une publication des photos de la célébration sera effectuée par l'Espace dans le cadre de la communication de son activité.</p>
       <table class="doc-table">
         ${LIGNES_CONTRAT.filter(([k, , , t]) => num(c[k]) || k === 'caution' || (t.startsWith('pres') && aPresta(c, (PRESTATIONS.find((p) => p[0] === t) || [])[1])))
-          .map(([k, lib]) => `<tr><td>${lib}</td><td>${k === 'locSalle' && aPresta(c, 'Service traiteur') && !num(c[k]) ? 'incluse dans le service traiteur' : (num(c[k]) ? ar(c[k]) : '')}</td></tr>`).join('')}
+          .map(([k, lib]) => `<tr><td>${lib}${k === 'locMateriel' && c.nomMateriel ? ` (${esc(c.nomMateriel)})` : ''}</td><td>${k === 'locSalle' && aPresta(c, 'Service traiteur') && !num(c[k]) ? 'incluse dans le service traiteur' : (num(c[k]) ? ar(c[k]) : '')}</td></tr>`).join('')}
         ${num(c.cautionDeduite) ? `<tr><td>CAUTION DÉDUITE (matériel en bon état)</td><td>− ${ar(c.cautionDeduite)}</td></tr>` : ''}
         <tr class="total"><td>TOTAL</td><td>${ar(c.total)}</td></tr>
       </table>
@@ -854,7 +859,7 @@ VUES.contratDoc = () => {
       <img class="doc-logo" src="icons/logo.png" alt="Volazato"><h3 class="doc-titre">ANNEXE · BON DE COMMANDE SERVICE TRAITEUR</h3>
       <p class="doc-num">Joint au contrat de location N° ${esc(c.numero)} du ${dFr(c.dateContrat)}</p>
       <p>Client : <b>${esc(nomClient(c))}</b> · N° Tél : <b>${v(c.telephone)}</b></p>
-      <p>Événement : <b>${v(c.evenement)}</b> le <b>${dFr(c.debut)}</b></p>
+      <p>Événement : <b>${v(c.evenement)}</b> le <b>${dFr(c.dateEvenement || c.debut)}</b></p>
       <p>Salle réservée pour le service : <b>${v(c.salle)}</b></p>
       <p>Formule : <b>${v(c.formule)}</b></p>
       <table class="doc-table cadre"><tr><th>N°</th><th>Plat commandé</th><th>Quantité</th></tr>
@@ -1515,6 +1520,7 @@ function brancher() {
     if (nouveau) data.nouveau = true;
     Object.keys(data).filter((k) => /^(plat(Nom|Qte)_|pres)/.test(k)).forEach((k) => delete data[k]);
     data.prestations = pres.join(', ');
+    data.dateEvenement = o.dateEvenement || o.debut;
     data.plats = pres.includes('Service traiteur') ? plats : [];
     if (!pres.includes('Service traiteur')) data.formule = '';
     if (!pres.includes('Location salle') && !pres.includes('Service traiteur')) data.salle = '';
