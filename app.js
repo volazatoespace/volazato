@@ -3,7 +3,7 @@
  * dès qu'il y a du réseau. Aucune donnée n'est stockée sur GitHub. */
 'use strict';
 
-const VERSION = '1.11.0';
+const VERSION = '1.12.0';
 const LS = { cfg: 'vz_cfg', file: 'vz_file', hist: 'vz_hist', vus: 'vz_notifies', ref: (r) => 'vz_ref_' + r, journalVu: 'vz_journal_vu' };
 const VERROU_MINUTES = 5;
 const MOIS = ['Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin', 'Juillet', 'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre'];
@@ -712,7 +712,7 @@ VUES.clients = () => {
 VUES.contrat = () => {
   const c = donnees().contrats.find((k) => k.numero === route.p);
   if (!c) return '<button class="back" data-go="clients">← Contrats</button><p class="empty">Contrat introuvable.</p>';
-  const infos = [['N° contrat', c.numero], ['Contrat du', dFr(c.dateContrat)], ['Né(e) le / à', c.naissance], ['Adresse', c.adresse], ['N° Tél', c.telephone], ['Facebook', c.facebook],
+  const infos = [['N° contrat', c.numero], ['Fait le', dFr(c.dateContrat)], ['Né(e) le / à', c.naissance], ['Adresse', c.adresse], ['N° Tél', c.telephone], ['Facebook', c.facebook],
     ['Prestations', listePrestations(c).join(', ')], ['Lieu', lieu(c)], ['Événement', c.evenement], ['Nombre de personnes', num(c.nbPersonnes) ? String(c.nbPersonnes) : ''], ['Thème / code couleur', c.theme],
     ['Service traiteur', aPresta(c, 'Service traiteur') ? `${c.formule || ''}${(c.plats || []).length ? ' · ' + c.plats.map((x) => x.nom + (x.qte ? ' (' + x.qte + ')' : '')).join(', ') : ''}` : ''], ['Début', `${dFr(c.debut)}${c.heureDebut ? ' à ' + c.heureDebut : ''}`], ['Fin', `${dFr(c.fin)} à 19 h 00`]]
     .concat(LIGNES_CONTRAT.filter((l) => num(c[l[0]])).map((l) => [l[1], ar(c[l[0]])]))
@@ -762,7 +762,7 @@ VUES.contratForm = () => {
   const v = (k, def) => (c && c[k] != null && c[k] !== '' ? c[k] : (def == null ? '' : def));
   const champs = [
     '<h2>Client</h2>',
-    [{ n: 'numero', l: 'N° contrat (automatique)', v: v('numero', nouveauNumero(d)), req: true, ro: true }, { n: 'dateContrat', l: 'Contrat de location du', t: 'date', v: v('dateContrat', aujourdHui()), req: true }],
+    { n: 'numero', l: 'N° contrat (automatique)', v: v('numero', nouveauNumero(d)), req: true, ro: true },
     [{ n: 'nom', l: 'Nom', v: v('nom'), req: true }, { n: 'prenom', l: 'Prénom', v: v('prenom') }],
     { n: 'naissance', l: 'Date et lieu de naissance', v: v('naissance'), ph: 'Ex. 12/05/1994 à Antsirabe' },
     { n: 'adresse', l: 'Adresse', v: v('adresse') },
@@ -779,7 +779,7 @@ VUES.contratForm = () => {
     `<label>Plats commandés par le client</label><div id="plats">${((c && c.plats && c.plats.length) ? c.plats : [{}, {}]).map((x, i) => ligneHtmlPlat(i, x.nom, x.qte)).join('')}</div>
      <button type="button" class="btn ghost" id="ajoutPlat">+ Ajouter un plat</button></div>`,
     '<h2>Durée</h2>',
-    [{ n: 'debut', l: 'La location débute le', t: 'date', v: v('debut', debutPropose), req: true }, { n: 'heureDebut', l: 'à (heure)', t: 'time', v: v('heureDebut') }],
+    [{ n: 'debut', l: 'Contrat de location du (date de l\'événement)', t: 'date', v: v('debut', debutPropose), req: true }, { n: 'heureDebut', l: 'à (heure)', t: 'time', v: v('heureDebut') }],
     { n: 'fin', l: 'Elle prend fin le (à 19 h 00)', t: 'date', v: v('fin', debutPropose), req: true },
     '<div id="dispo" class="dispo"></div>',
     '<h2>Montants (Ar)</h2>',
@@ -799,7 +799,9 @@ VUES.contratForm = () => {
     '<div class="card total-box"><div class="row2"><div><div class="hint m0">TOTAL</div><b id="cTotal"></b></div><div><div class="hint m0">Avance 50 %</div><b id="cAvance"></b></div></div></div>'
   ];
   if (!c) champs.push([{ n: 'acompte', l: 'Avance reçue maintenant (Ar)', t: 'number', aide: 'Laisse vide si rien n\'est payé' }, { n: 'compte', l: 'Reçue sur', t: 'select', o: COMPTES }]);
-  champs.push({ n: 'faitA', l: 'Fait à', v: v('faitA', 'Antananarivo') }, { n: 'note', l: 'Note interne', t: 'textarea', v: v('note') });
+  champs.push({ n: 'faitA', l: 'Fait à', v: v('faitA', 'Antananarivo') },
+    { n: 'dateContrat', l: 'Le (date de création du contrat)', t: 'date', v: v('dateContrat', aujourdHui()), req: true },
+    { n: 'note', l: 'Note interne', t: 'textarea', v: v('note') });
   return `<button class="back" data-go="clients">← Contrats</button><h1>${c ? 'Modifier le contrat' : 'Nouveau contrat de location'}</h1>${formulaire('fContrat', champs, 'Enregistrer le contrat')}`;
 };
 
@@ -810,7 +812,7 @@ VUES.contratDoc = () => {
   return `
     <div class="noprint"><button class="back" data-go="contrat" data-p="${esc(c.numero)}">← Retour</button></div>
     <div class="doc">
-      <img class="doc-logo" src="icons/logo.png" alt="Volazato"><h3 class="doc-titre">CONTRAT DE LOCATION DU ${dFr(c.dateContrat)}</h3>
+      <img class="doc-logo" src="icons/logo.png" alt="Volazato"><h3 class="doc-titre">CONTRAT DE LOCATION DU ${dFr(c.debut)}</h3>
       <p class="doc-num">N° ${esc(c.numero)}</p>
       <p>Nom : <b>${v(c.nom)}</b></p>
       <p>Prénom : <b>${v(c.prenom)}</b></p>
