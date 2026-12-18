@@ -344,6 +344,7 @@ body.peu-onglets .tabs button { min-width: 0; }
 .dispo { font-size: 14px; font-weight: 700; border-radius: 12px; margin: 0 0 12px; }
 .dispo.ok { background: #E7F3EC; color: #24613A; padding: 10px 12px; }
 .dispo.ko { background: #FCEBEB; color: #A32D2D; padding: 10px 12px; }
+.dispo.warn { background: #FDF3E1; color: #8A5A12; padding: 10px 12px; }
 
 /* Options du contrat : libellé · montant · interrupteur sur une ligne */
 .opt-liste { padding: 4px 14px; }

@@ -1,5 +1,5 @@
 /* Service worker : garde l'appli en mémoire pour qu'elle s'ouvre sans Internet. */
-const CACHE = 'volazato-v1.13.1';
+const CACHE = 'volazato-v1.14.2';
 const FICHIERS = ['./', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest', 'icons/logo.png', 'fonts/lato-300.woff2', 'fonts/lato-400.woff2', 'fonts/lato-700.woff2', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', (e) => {

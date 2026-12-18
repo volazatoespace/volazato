@@ -3,7 +3,7 @@
  * dès qu'il y a du réseau. Aucune donnée n'est stockée sur GitHub. */
 'use strict';
 
-const VERSION = '1.13.1';
+const VERSION = '1.14.2';
 const LS = { cfg: 'vz_cfg', file: 'vz_file', hist: 'vz_hist', vus: 'vz_notifies', ref: (r) => 'vz_ref_' + r, journalVu: 'vz_journal_vu' };
 const VERROU_MINUTES = 5;
 const MOIS = ['Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin', 'Juillet', 'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre'];
@@ -801,7 +801,7 @@ VUES.contratForm = () => {
     '<h2>Autres montants</h2>',
     [{ n: 'nomMateriel', l: 'Autre location de matériel : lequel ?', v: v('nomMateriel'), ph: 'Ex. 10 tables rondes' }, { n: 'locMateriel', l: 'Montant (Ar)', t: 'number', v: v('locMateriel') }],
     [{ n: 'caution', l: 'Caution', t: 'number', v: v('caution') }, { n: 'boissons', l: 'Commande boissons', t: 'number', v: v('boissons') }],
-    '<div class="card total-box"><div class="row2"><div><div class="hint m0">TOTAL</div><b id="cTotal"></b></div><div><div class="hint m0">Avance 50 %</div><b id="cAvance"></b></div></div></div>'
+    '<div class="card total-box"><div class="hint m0">TOTAL</div><b id="cTotal"></b></div>'
   ];
   if (!c) champs.push([{ n: 'acompte', l: 'Avance reçue maintenant (Ar)', t: 'number', aide: 'Laisse vide si rien n\'est payé' }, { n: 'compte', l: 'Reçue sur', t: 'select', o: COMPTES }]);
   champs.push({ n: 'faitA', l: 'Fait à', v: v('faitA', 'Antananarivo') },
@@ -847,10 +847,10 @@ VUES.contratDoc = () => {
         ${num(c.cautionDeduite) ? `<tr><td>CAUTION DÉDUITE (matériel en bon état)</td><td>− ${ar(c.cautionDeduite)}</td></tr>` : ''}
         <tr class="total"><td>TOTAL</td><td>${ar(c.total)}</td></tr>
       </table>
-      <p>AVANCE 50% : <b>${num(c.paye) ? ar(c.paye) : ''}</b> <span class="hint">(50 % = ${ar(c.total / 2)})</span></p>
+      <p>AVANCE 50% : <b>${num(c.paye) ? ar(c.paye) : ''}</b></p>
       <p>${c.reste < 0 ? 'À RENDRE AU CLIENT' : 'RESTE A PAYER'} : <b>${ar(Math.abs(c.reste))}</b></p>
       <p>Le présent contrat est établi en deux exemplaires, l'Espace et le Client reconnaissant avoir reçu chacun l'exemplaire qui leur revenait.</p>
-      <p>La signature par les clients avec mention « Lu et Approuvé », accompagnée du paiement de l'avance 50%, vaut réservation effective pour les dates convenues mentionnées ci-avant.</p>
+      <p>La signature par les clients avec mention « Lu et Approuvé », accompagnée du paiement de l'<b>avance 50%</b>, vaut réservation effective pour les dates convenues mentionnées ci-avant.</p>
       <p>Fait à <b>${v(c.faitA)}</b>, le <b>${dFr(c.dateContrat)}</b></p>
       <div class="sig"><div>Le Responsable</div><div>Le Client</div></div>
     </div>
@@ -1099,24 +1099,42 @@ function joursEntre(a, b) {
   for (let i = 0; d <= f && i < 60; i++) { out.push(isoDate(d)); d = new Date(d.getTime() + 86400000); }
   return out;
 }
-const confirme = (c) => num(c.total) > 0 && num(c.paye) >= num(c.total) / 2;
-// jour -> { espace: contrat }
+const confirme = (c) => num(c.paye) > 0;
+// jour -> { espace: [contrats] }. Règle de l'Espace : seul un contrat ✅ confirmé (une avance versée, montant libre) bloque.
 function occupation(d, sauf) {
   const occ = {};
   d.contrats.filter((c) => c.numero !== sauf).forEach((c) => espacesContrat(c).forEach((e) => joursEntre(c.debut, c.fin).forEach((j) => {
-    (occ[j] = occ[j] || {})[e] = c;
+    const o = (occ[j] = occ[j] || {}); (o[e] = o[e] || []).push(c);
   })));
   return occ;
 }
+const prisPar = (liste) => (liste || []).find(confirme);
+// Occupation à l'heure : du début (date + heure) à la fin à 19 h, + 1 h d'état des lieux → le client suivant entre dès 20 h.
+const heureOk = (h) => (/^\d{1,2}:\d{2}/.test(h || '') ? String(h).padStart(5, '0').slice(0, 5) : '');
+const tsDebut = (c) => new Date(`${c.debut}T${heureOk(c.heureDebut) || '00:00'}`).getTime();
+const tsFin = (c) => new Date(`${c.fin && c.fin >= c.debut ? c.fin : c.debut}T20:00`).getTime();
+const periodeFr = (c) => `du ${dFr(c.debut)}${heureOk(c.heureDebut) ? ' à ' + heureOk(c.heureDebut).replace(':', ' h ') : ''} au ${dFr(c.fin && c.fin >= c.debut ? c.fin : c.debut)} à 19 h`;
+// { bloque: réservations confirmées qui chevauchent, options: options en cours (n'empêchent pas) }
 function conflits(d, c) {
-  const occ = occupation(d, c.numero), out = [];
-  const esp = espacesContrat(c);
-  for (const j of joursEntre(c.debut, c.fin)) {
-    const o = occ[j] || {};
-    if (ESPACES.every((e) => o[e])) { out.push(`COMPLET le ${dFr(j)} : toutes les salles et la terrasse sont réservées.`); continue; }
-    esp.filter((e) => o[e]).forEach((e) => out.push(`${e} déjà réservé(e) le ${dFr(j)} (contrat ${o[e].numero}, ${nomClient(o[e])}).`));
-  }
+  const esp = espacesContrat(c), out = { bloque: [], options: [] };
+  if (!c.debut || !esp.length) return out;
+  const a = tsDebut(c), b = tsFin(c);
+  const autres = d.contrats.filter((k) => k.numero !== c.numero && k.debut && a < tsFin(k) && tsDebut(k) < b);
+  if (ESPACES.every((e) => autres.some((k) => confirme(k) && espacesContrat(k).includes(e)))) out.bloque.push('COMPLET : toutes les salles et la terrasse sont réservées sur ce créneau.');
+  autres.forEach((k) => {
+    const e = espacesContrat(k).filter((x) => esp.includes(x));
+    if (!e.length) return;
+    if (confirme(k)) out.bloque.push(`${e.join(' et ')} déjà réservé(e) ${periodeFr(k)} (contrat ${k.numero}, ${nomClient(k)}, avance payée).`);
+    else out.options.push(`⚠️ Option en cours sur ${e.join(' et ')} ${periodeFr(k)} : ${nomClient(k)} (${k.numero}), pas encore d'avance.`);
+  });
   return out;
+}
+// La 1re avance (montant libre) confirme la réservation : refusée si la salle est déjà confirmée pour un autre client
+function refusConfirmation(d, c, montant) {
+  const avant = num(c.paye);
+  if (!(avant <= 0 && avant + num(montant) > 0)) return '';
+  const pb = conflits(d, c).bloque;
+  return pb.length ? 'Réservation refusée : ' + pb[pb.length - 1] : '';
 }
 
 VUES.reservations = () => {
@@ -1131,23 +1149,23 @@ VUES.reservations = () => {
   for (let j = 1; j <= nb; j++) {
     const iso = `${an}-${pad(m + 1)}-${pad(j)}`;
     const o = occ[iso] || {};
-    const complet = ESPACES.every((e) => o[e]);
-    cases += `<button type="button" class="cal-j ${complet ? 'complet' : ''} ${iso === jourSel ? 'sel' : ''} ${iso === aujourdHui() ? 'auj' : ''}" data-jour="${iso}" aria-label="${dFr(iso)} : ${Object.keys(o).length} espace(s) réservé(s)">
-      <span class="n">${j}</span>${complet ? '<span class="cplt">Complet</span>' : `<span class="pts">${ESPACES.map((e) => `<i class="${o[e] ? (confirme(o[e]) ? 'c' : 'o') : ''}" title="${e}"></i>`).join('')}</span>`}</button>`;
+    const complet = ESPACES.every((e) => prisPar(o[e]));
+    cases += `<button type="button" class="cal-j ${complet ? 'complet' : ''} ${iso === jourSel ? 'sel' : ''} ${iso === aujourdHui() ? 'auj' : ''}" data-jour="${iso}" aria-label="${dFr(iso)} : ${ESPACES.filter((e) => prisPar(o[e])).length} espace(s) réservé(s)">
+      <span class="n">${j}</span>${complet ? '<span class="cplt">Complet</span>' : `<span class="pts">${ESPACES.map((e) => `<i class="${prisPar(o[e]) ? 'c' : (o[e] ? 'o' : '')}" title="${e}"></i>`).join('')}</span>`}</button>`;
   }
   const detail = jourSel ? (() => {
     const o = occ[jourSel] || {};
-    return `<h2>${dFr(jourSel)}${ESPACES.every((e) => o[e]) ? ' · <span class="pill err">Complet</span>' : ''}</h2><div class="card list">${ESPACES.map((e) => ligne(e,
-      o[e] ? `${esc(nomClient(o[e]))} · ${esc(o[e].evenement || '')} · ${esc(o[e].numero)}` : 'Libre',
-      o[e] ? `<span class="pill ${confirme(o[e]) ? 'ok' : 'warn'}">${confirme(o[e]) ? '✅ Confirmé' : '⏳ Option'}</span>` : '<span class="pill">libre</span>',
-      o[e] ? `data-contrat="${esc(o[e].numero)}"` : '')).join('')}</div>
-      ${ESPACES.some((e) => !o[e]) && peut('contrats') ? `<button class="btn" data-go="contratForm" data-p="" data-debut="${jourSel}">+ Contrat ce jour-là</button>` : ''}`;
+    return `<h2>${dFr(jourSel)}${ESPACES.every((e) => prisPar(o[e])) ? ' · <span class="pill err">Complet</span>' : ''}</h2><div class="card list">${ESPACES.map((e) => (o[e] || []).length
+      ? o[e].slice().sort((x, y) => tsDebut(x) - tsDebut(y)).map((k) => ligne(e, `${esc(nomClient(k))} · ${esc(k.evenement || '')} · ${esc(k.numero)}<br><small>${esc(periodeFr(k))}</small>`,
+        `<span class="pill ${confirme(k) ? 'ok' : 'warn'}">${confirme(k) ? '✅ Confirmé' : '⏳ Option'}</span>`, `data-contrat="${esc(k.numero)}"`)).join('')
+      : ligne(e, 'Libre', '<span class="pill">libre</span>')).join('')}</div>
+      ${peut('contrats') ? `<button class="btn" data-go="contratForm" data-p="" data-debut="${jourSel}">+ Contrat ce jour-là</button>` : ''}`;
   })() : '<p class="hint">Touche un jour pour voir qui a réservé quoi.</p>';
-  const libres = (e) => { let n = 0; for (let j = 1; j <= nb; j++) if (!(occ[`${an}-${pad(m + 1)}-${pad(j)}`] || {})[e]) n++; return n; };
+  const libres = (e) => { let n = 0; for (let j = 1; j <= nb; j++) if (!prisPar((occ[`${an}-${pad(m + 1)}-${pad(j)}`] || {})[e])) n++; return n; };
   return `
     <h1>📅 Réservations</h1>
     ${navMois('reservations', m)}
-    <div class="cal-leg">${ESPACES.map((e, i) => `<span><b>${i + 1}</b> ${e}</span>`).join('')}<span><i class="c"></i> Confirmé (avance 50 % payée)</span><span><i class="o"></i> Option</span></div>
+    <div class="cal-leg">${ESPACES.map((e, i) => `<span><b>${i + 1}</b> ${e}</span>`).join('')}<span><i class="c"></i> Confirmé (avance versée) : date bloquée</span><span><i class="o"></i> Option : ne bloque pas</span></div>
     <div class="cal"><div class="cal-t">L</div><div class="cal-t">M</div><div class="cal-t">M</div><div class="cal-t">J</div><div class="cal-t">V</div><div class="cal-t">S</div><div class="cal-t">D</div>${cases}</div>
     ${detail}
     <h2>Jours libres en ${MOIS[m].toLowerCase()}</h2>
@@ -1183,9 +1201,9 @@ function grapheOccupation(d, m) {
   const occ = occupation(d);
   const jours = []; for (let j = 1; j <= nb; j++) jours.push(`${an}-${pad(m + 1)}-${pad(j)}`);
   const duMois = d.contrats.filter((c) => joursEntre(c.debut, c.fin).some((j) => j.startsWith(`${an}-${pad(m + 1)}`)));
-  const complets = jours.filter((j) => ESPACES.every((e) => (occ[j] || {})[e])).length;
+  const complets = jours.filter((j) => ESPACES.every((e) => prisPar((occ[j] || {})[e]))).length;
   const lignes = ESPACES.map((e) => {
-    const n = jours.filter((j) => (occ[j] || {})[e]).length, pc = Math.round((n / nb) * 100);
+    const n = jours.filter((j) => prisPar((occ[j] || {})[e])).length, pc = Math.round((n / nb) * 100);
     return `<div class="occ"><span class="occ-l">${e}</span><span class="occ-t"><span style="width:${pc}%"></span></span><span class="occ-v">${pc} % · ${n} j</span></div>`;
   }).join('');
   return `<div class="card graphe"><div class="g-titre">Occupation des salles · ${MOIS[m]}</div>
@@ -1490,10 +1508,11 @@ function brancher() {
       const o = lire(fc);
       const el = $('#dispo'); if (!el) return;
       const pres = PRESTATIONS.filter((p) => o[p[0]] === 'oui').map((p) => p[1]).join(', ');
-      const pb = conflits(donnees(), { numero: o.numero, prestations: pres, salle: o.salle, debut: o.debut, fin: o.fin || o.debut });
-      el.className = 'dispo ' + (!o.debut ? '' : pb.length ? 'ko' : 'ok');
-      el.innerHTML = !o.debut ? '' : pb.length ? pb.map(esc).join('<br>') : '✅ Disponible à ces dates';
-      fc.dataset.conflit = pb.length ? pb[0] : '';
+      const pb = conflits(donnees(), { numero: o.numero, prestations: pres, salle: o.salle, debut: o.debut, heureDebut: o.heureDebut, fin: o.fin || o.debut });
+      el.className = 'dispo ' + (!o.debut ? '' : pb.bloque.length ? 'ko' : pb.options.length ? 'warn' : 'ok');
+      el.innerHTML = !o.debut ? '' : pb.bloque.length ? pb.bloque.map(esc).join('<br>') + '<br><small>Rappel : quand un client termine à 19 h, le suivant peut entrer dès 20 h.</small>'
+        : pb.options.map((x) => esc(x) + '<br>').join('') + '✅ Disponible à ces heures' + (pb.options.length ? ' : la date sera bloquée pour le premier client qui verse une avance.' : '');
+      fc.dataset.conflit = pb.bloque[0] || '';
     }
     fc.addEventListener('change', zones); zones();
     const plats = $('#plats');
@@ -1503,15 +1522,15 @@ function brancher() {
       plats.insertAdjacentHTML('beforeend', ligneHtmlPlat(i, '', ''));
       plats.querySelector(`[name="platNom_${i}"]`).focus();
     });
-    const calc = () => { const t = totalContrat(nettoyerMontants(lire(fc))); $('#cTotal').textContent = ar(t); $('#cAvance').textContent = ar(t / 2); };
+    const calc = () => { const t = totalContrat(nettoyerMontants(lire(fc))); $('#cTotal').textContent = ar(t); };
     fc.addEventListener('input', calc); calc();
   }
   surEnvoi('fContrat', (o) => {
     const pres = PRESTATIONS.filter((p) => o[p[0]] === 'oui').map((p) => p[1]);
     if (!pres.length) return toast('Choisis au moins une prestation.');
     if ((pres.includes('Location salle') || pres.includes('Service traiteur')) && !o.salle) return toast('Indique la salle réservée.');
-    const pb = conflits(donnees(), { numero: o.numero, prestations: pres.join(', '), salle: o.salle, debut: o.debut, fin: o.fin || o.debut });
-    if (pb.length) return toast(pb[0]);
+    const pb = conflits(donnees(), { numero: o.numero, prestations: pres.join(', '), salle: o.salle, debut: o.debut, heureDebut: o.heureDebut, fin: o.fin || o.debut });
+    if (pb.bloque.length) return toast(pb.bloque[pb.bloque.length - 1]);
     const plats = Object.keys(o).filter((k) => k.startsWith('platNom_') && o[k]).map((k) => ({ nom: o[k], qte: o['platQte_' + k.slice(8)] || '' }));
     const acompte = num(o.acompte);
     const nouveau = !donnees().contrats.some((c) => c.numero === o.numero);
@@ -1563,6 +1582,8 @@ function brancher() {
 
   surEnvoi('fPaiement', (o) => {
     const c = donnees().contrats.find((k) => k.numero === o.numero) || {};
+    const refus = c.numero ? refusConfirmation(donnees(), c, o.montant) : '';
+    if (refus) return toast(refus);
     ajouter('paiement', { numero: o.numero, client: nomClient(c), date: o.date, montant: num(o.montant), compte: o.compte, note: o.note },
       `Paiement · ${nomClient(c) || o.numero} · ${ar(o.montant)}`);
     aller('contrat', o.numero);
